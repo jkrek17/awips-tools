@@ -1,9 +1,20 @@
 """
-Marine Weather Grid Builder - NBM Oceanic Specification.
+Marine Weather Grid Builder - NBM Oceanic Specification (NBM_Wx).
 
-Builds forecast weather grids exclusively from NBM Oceanic calibrated guidance.
-Utilizes explicit probabilistic parameters (PoP6, TstmPrb3, QPF) via the central
-grid fetch registry to determine weather type, coverage, and probability.
+Builds 6-hour forecast Wx grids from NBM Oceanic guidance:
+  - stratiform rain/snow coverage from PoP6, intensity from 6-h QPF;
+  - thunderstorm coverage from a 6-h thunder chance (NBM's own TstmPrb6, or the
+    two TstmPrb3 halves of the period combined), with rain showers alongside;
+  - visibility copied into Fcst Visibility (3-hourly, as NBM posts it) and
+    patchy fog in the Wx grid where the period's lowest visibility is below a
+    threshold.
+
+The thunder thresholds are tuned against GOES GLM lightning (marine-research
+study 2026-11-29 "NBM thunder coverage": 91 six-hour windows Dec 2025 - Nov 2026,
+both basins, lead 18-24 h). Default: the two 3-h chances combined as "either
+window" (1-(1-p1)(1-p2)), a 5-cell neighbourhood max, Iso 15 / Sct 25 / Num 40 /
+Wide 55. The classification lives in classify_period(), a
+plain numpy function, so it can be tested off AWIPS (tests/nbm_wx/).
 """
 
 from __future__ import annotations
@@ -15,13 +26,17 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy import ndimage
 
-import SmartScript
-from WxMethods import *
-
-import grid_fetch
-import gui
-import model_aliases
-import thresholds
+try:  # AWIPS-only modules; absent when the classification is tested off AWIPS.
+    import SmartScript
+    from WxMethods import *  # noqa: F401,F403
+    import grid_fetch
+    import gui
+    import model_aliases  # noqa: F401
+    import thresholds  # noqa: F401
+    _BASE = SmartScript.SmartScript
+except ImportError:  # pragma: no cover - off-AWIPS test path
+    SmartScript = grid_fetch = gui = None
+    _BASE = object
 
 MenuItems = ["Populate"]
 VariableList = []
@@ -32,25 +47,48 @@ MODEL_NAME = "NBMOceanic"
 # Confirmed native NBM Oceanic visibility parm name.
 VISIBILITY_ELEMENT_NAME = "Visibility"
 
+PERIOD_HOURS = 6
+
 # =============================================================================
 # GUI DEFAULTS - everything the parameter window opens with lives here or in
-# _get_nbm_default_cfg() below. Change a value here (or in that function) to
-# change what shows up when the tool is launched; nothing else needs editing.
-#
-#   - PoP6 / TstmPrb3 / QPF threshold FAMILIES -> _get_nbm_default_cfg()
-#   - Everything else (smoothing, fog, checkboxes, build mode) -> below
+# _get_nbm_default_cfg() below. The code defaults and the window defaults are
+# the same numbers (the slider ranges below contain every default).
 # =============================================================================
 DEFAULT_BUILD_MODE = "Build New (Replace All)"
 DEFAULT_POP6_SHIFT_ENABLED = True       # "Shift PoP6 fetch time +6 hours" checkbox
 DEFAULT_SHOW_DIAGNOSTICS = False        # "Show diagnostic text" checkbox
-DEFAULT_SMOOTHING = 5                   # Gaussian filter sigma-rule slider
-DEFAULT_FOG_VIS_THRESHOLD_NM = 3      # Fog threshold: visibility < (NM)
+DEFAULT_SMOOTHING = 5                   # Gaussian filter sigma-rule slider (sigma = value x 0.5 cells)
+DEFAULT_FOG_VIS_THRESHOLD_NM = 3        # Fog threshold: visibility < (NM)
+DEFAULT_SNOW_TEMP_F = 32                # Snow where T <= this (F)
+
+# How the 6-h thunder chance is made.
+TSTM_NBM6 = "NBM 6-h chance (TstmPrb6)"
+TSTM_MAX3 = "Higher of the two 3-h chances"
+TSTM_EITHER3 = "Either 3-h window (1-(1-p1)(1-p2))"
+DEFAULT_TSTM_SOURCE = TSTM_EITHER3
+
+# Desk switches (Jason 2026-11-29: only showers-with-thunder on by default).
+DEFAULT_T_WITH_RW = True        # thunder points read "showers and thunderstorms"
+DEFAULT_THUNDER_PLUS = False    # heavy "+" on T from QPF (old behaviour; "+T" reads as severe)
+DEFAULT_CONVECTIVE_RAIN = False # rain as RW with Iso/Sct/Num/Wide instead of R with SChc/Chc/Lkly/Def
+# What is done to the 6-h thunder chance before classifying.
+SPREAD_NMAX = "Neighbourhood max"   # highest chance within N cells (keeps cores, widens them a little)
+SPREAD_SMOOTH = "Smooth"            # the smoothing slider below (flattens peaks)
+SPREAD_NONE = "None"
+DEFAULT_THUNDER_SPREAD = SPREAD_NMAX
+DEFAULT_NEIGHBOURHOOD_CELLS = 5     # tuned on NBM's 10 km cells; scale if the GFE grid differs
 
 # Ordered tier keys, used both for GUI construction and for validating that
 # thresholds are monotonically increasing within a family before a run.
 _POP_TIERS = ("pop_slight_chance", "pop_chance", "pop_likely", "pop_definite")
 _TSTM_TIERS = ("tstm_isolated", "tstm_scattered", "tstm_numerous", "tstm_widespread")
 _QPF_TIERS = ("qpf_minimum", "qpf_moderate", "qpf_heavy")
+
+# Coverage words used when rain is written as showers (switch above), by PoP tier.
+_RW_COVERAGE = {"SChc": "Iso", "Chc": "Sct", "Lkly": "Num", "Def": "Wide"}
+
+NO_WX = "<NoCov>:<NoWx>:<NoInten>:<NoVis>:"
+FOG_KEY = "Patchy:F:<NoInten>:<NoVis>:"
 
 
 def _get_nbm_default_cfg() -> Dict[str, float]:
@@ -61,28 +99,45 @@ def _get_nbm_default_cfg() -> Dict[str, float]:
         "pop_likely": 55.0,
         "pop_definite": 70.0,
 
-        # Convective Thunderstorm Probability Thresholds (%)
-        "tstm_isolated": 5.0,
-        "tstm_scattered": 6.0,
-        "tstm_numerous": 35.0,
-        "tstm_widespread": 50.0,
+        # Convective coverage from the 6-h thunder chance (%). Set so each
+        # coverage term covers about as much water as GLM lightning showed
+        # (study 2026-11-29); see TSTM_THRESHOLDS_BY_SOURCE.
+        "tstm_isolated": 15.0,
+        "tstm_scattered": 25.0,
+        "tstm_numerous": 40.0,
+        "tstm_widespread": 55.0,
 
-        # QPF Intensity Milestones (inches / 6-hr - NBM Oceanic only produces 6-hr QPF)
+        # QPF Intensity Milestones (inches / 6-hr)
         # qpf_minimum is a smoothing/quantization noise floor (values below
         # it are clipped to exactly 0), NOT a gate on whether a point counts
-        # as "precip area" - area comes from PoP6/TstmPrb3 alone.
+        # as "precip area" - area comes from PoP6/thunder chance alone.
         "qpf_minimum": 0.01,
         "qpf_moderate": 0.25,
         "qpf_heavy": 0.50,
     }
 
 
+# Tuned thunder settings for each way of making the 6-h chance (study 2026-11-29).
+# Choosing a source in the window moves the four thunder sliders and the spread to its set.
+# Default (the study's pick under its rule "every coverage word within 0.8-1.25x of the
+# lightning area, then best score"): either 3-h window, 5-cell neighbourhood max, 15/25/40/55.
+# Held-out weeks (20 windows), area vs lightning Atlantic / Pacific: Iso 0.99 / 1.16,
+# Sct 1.06 / 1.08, Num 0.98 / 1.08, Wide 1.04 / 1.11 - against Num 0.41 / 0.28 and
+# Wide 0.20 / 0.04 for the old window defaults (5/15/35/55 on the smoothed 3-h chance).
+# The other two presets are the closest to that rule for their source.
+TSTM_PRESETS = {
+    TSTM_EITHER3: ((15, 25, 40, 55), SPREAD_NMAX),
+    TSTM_NBM6: ((10, 20, 30, 40), SPREAD_SMOOTH),
+    TSTM_MAX3: ((10, 15, 25, 35), SPREAD_SMOOTH),
+}
+TSTM_THRESHOLDS_BY_SOURCE = {k: v[0] for k, v in TSTM_PRESETS.items()}
+
+
 def _validate_cfg(cfg: Dict[str, float], log_fn) -> Dict[str, float]:
     """
-    Verify that each threshold family is monotonically increasing. If the
-    user (via GUI sliders) has produced an out-of-order configuration, log a
-    warning and fall back to the family's defaults rather than silently
-    producing an inconsistent/overlapping classification.
+    Verify that each threshold family is strictly increasing. If the user (via
+    GUI sliders) has produced an out-of-order configuration, log a warning and
+    fall back to the family's defaults.
     """
 
     defaults = _get_nbm_default_cfg()
@@ -90,7 +145,7 @@ def _validate_cfg(cfg: Dict[str, float], log_fn) -> Dict[str, float]:
 
     for family_name, keys in (
         ("PoP6", _POP_TIERS),
-        ("TstmPrb3", _TSTM_TIERS),
+        ("Thunder", _TSTM_TIERS),
         ("QPF", _QPF_TIERS),
     ):
         values = [validated[k] for k in keys]
@@ -105,6 +160,167 @@ def _validate_cfg(cfg: Dict[str, float], log_fn) -> Dict[str, float]:
     return validated
 
 
+# =============================================================================
+# Classification (plain numpy; no AWIPS calls)
+# =============================================================================
+
+def combine_thunder(p3a, p3b, p6, source: str) -> Tuple[Optional[np.ndarray], str]:
+    """
+    The period's 6-h thunder chance (%) and a note on what was used.
+    Falls back to the higher 3-h chance when TstmPrb6 is missing, and to the
+    one 3-h half available when the other is missing.
+    """
+    halves = [np.asarray(x, dtype=float) for x in (p3a, p3b) if x is not None]
+    if source == TSTM_NBM6 and p6 is not None:
+        return np.asarray(p6, dtype=float), "TstmPrb6"
+    if not halves:
+        if p6 is not None:
+            return np.asarray(p6, dtype=float), "TstmPrb6 (no 3-h halves)"
+        return None, "no thunder chance"
+    if len(halves) == 1:
+        return halves[0], "one 3-h half only"
+    a, b = halves
+    if source == TSTM_EITHER3:
+        return 100.0 * (1.0 - (1.0 - a / 100.0) * (1.0 - b / 100.0)), "either 3-h window"
+    note = "higher 3-h chance" if source == TSTM_MAX3 else "higher 3-h chance (TstmPrb6 missing)"
+    return np.maximum(a, b), note
+
+
+def spread_thunder(tstm, how: str, n_cells: int = DEFAULT_NEIGHBOURHOOD_CELLS, smooth=None) -> np.ndarray:
+    """Neighbourhood max over n_cells x n_cells, the caller's smoothing, or nothing."""
+    tstm = np.asarray(tstm, dtype=float)
+    if how == SPREAD_NMAX and n_cells > 1:
+        return ndimage.maximum_filter(tstm, size=int(n_cells), mode="nearest")
+    if how == SPREAD_SMOOTH and smooth is not None:
+        return smooth(tstm)
+    return tstm
+
+
+def classify_period(
+    pop: np.ndarray,
+    tstm: Optional[np.ndarray],
+    qpf_in: np.ndarray,
+    temp_f: Optional[np.ndarray],
+    cfg: Dict[str, float],
+    *,
+    active: Optional[np.ndarray] = None,
+    t_with_rw: bool = DEFAULT_T_WITH_RW,
+    thunder_plus: bool = DEFAULT_THUNDER_PLUS,
+    convective_rain: bool = DEFAULT_CONVECTIVE_RAIN,
+    snow_temp_f: float = DEFAULT_SNOW_TEMP_F,
+) -> Tuple[np.ndarray, List[str]]:
+    """
+    One period's Wx as (codes, keys): codes[i, j] indexes keys; keys[0] is no
+    weather; code -1 marks points outside `active` (leave as they are).
+    Inputs are already smoothed/clipped as the caller wants them.
+    """
+    shape = np.shape(pop)
+    if active is None:
+        active = np.ones(shape, dtype=bool)
+    codes = np.full(shape, -1, dtype=np.int16)
+    codes[active] = 0
+    keys: List[str] = [NO_WX]
+
+    def code_for(key: str) -> int:
+        if key not in keys:
+            keys.append(key)
+        return keys.index(key)
+
+    pop = np.asarray(pop, dtype=float)
+    qpf_in = np.asarray(qpf_in, dtype=float)
+    is_snow = (np.asarray(temp_f, dtype=float) <= snow_temp_f) if temp_f is not None else np.zeros(shape, bool)
+
+    i_light = qpf_in < cfg["qpf_moderate"]
+    i_mod = (qpf_in >= cfg["qpf_moderate"]) & (qpf_in < cfg["qpf_heavy"])
+    i_plus = qpf_in >= cfg["qpf_heavy"]
+    intensities = ((i_light, "-"), (i_mod, "m"), (i_plus, "+"))
+
+    # Thunder: coverage from the 6-h chance.
+    if tstm is not None:
+        tstm = np.asarray(tstm, dtype=float)
+        has_thunder = (tstm >= cfg["tstm_isolated"]) & active
+    else:
+        has_thunder = np.zeros(shape, dtype=bool)
+
+    if np.any(has_thunder):
+        tiers = (
+            (has_thunder & (tstm < cfg["tstm_scattered"]), "Iso"),
+            (has_thunder & (tstm >= cfg["tstm_scattered"]) & (tstm < cfg["tstm_numerous"]), "Sct"),
+            (has_thunder & (tstm >= cfg["tstm_numerous"]) & (tstm < cfg["tstm_widespread"]), "Num"),
+            (has_thunder & (tstm >= cfg["tstm_widespread"]), "Wide"),
+        )
+        for mask, cov in tiers:
+            if not np.any(mask):
+                continue
+            for i_mask, i_int in intensities:
+                m = mask & i_mask
+                if not np.any(m):
+                    continue
+                t_int = "+" if (thunder_plus and i_int == "+") else "<NoInten>"
+                t_key = f"{cov}:T:{t_int}:<NoVis>:"
+                if t_with_rw:
+                    for pmask, ptype in ((m & ~is_snow, "RW"), (m & is_snow, "SW")):
+                        if np.any(pmask):
+                            codes[pmask] = code_for(f"{cov}:{ptype}:{i_int}:<NoVis>:^{t_key}")
+                else:
+                    codes[m] = code_for(t_key)
+
+    # Stratiform (or shower) precipitation where there is no thunder.
+    stratiform = (pop >= cfg["pop_slight_chance"]) & active & ~has_thunder
+    if np.any(stratiform):
+        tiers = (
+            (stratiform & (pop < cfg["pop_chance"]), "SChc"),
+            (stratiform & (pop >= cfg["pop_chance"]) & (pop < cfg["pop_likely"]), "Chc"),
+            (stratiform & (pop >= cfg["pop_likely"]) & (pop < cfg["pop_definite"]), "Lkly"),
+            (stratiform & (pop >= cfg["pop_definite"]), "Def"),
+        )
+        for p_mask, p_cov in tiers:
+            for i_mask, i_int in intensities:
+                m = p_mask & i_mask
+                if not np.any(m):
+                    continue
+                if convective_rain:
+                    cov, rain, snow = _RW_COVERAGE[p_cov], "RW", "SW"
+                else:
+                    cov, rain, snow = p_cov, "R", "S"
+                r_mask, s_mask = m & ~is_snow, m & is_snow
+                if np.any(r_mask):
+                    codes[r_mask] = code_for(f"{cov}:{rain}:{i_int}:<NoVis>:")
+                if np.any(s_mask):
+                    codes[s_mask] = code_for(f"{cov}:{snow}:{i_int}:<NoVis>:")
+
+    return codes, keys
+
+
+def has_fog_key(key: str) -> bool:
+    """True when any part of a Wx key is plain fog (type F; not ZF, IF or BF)."""
+    return any(len(sub.split(":")) > 1 and sub.split(":")[1] == "F" for sub in key.split("^"))
+
+
+def add_fog(codes: np.ndarray, keys: List[str], has_fog: np.ndarray) -> Tuple[np.ndarray, List[str]]:
+    """Patchy fog where `has_fog`: alone where there is no other weather, joined with "^" otherwise."""
+    codes = codes.copy()
+    keys = list(keys)
+    if not np.any(has_fog):
+        return codes, keys
+    for code in np.unique(codes[has_fog]):
+        code = int(code)
+        if code < 0:
+            continue
+        key = keys[code]
+        if has_fog_key(key):
+            continue
+        new_key = FOG_KEY if key == NO_WX else f"{key}^{FOG_KEY}"
+        if new_key not in keys:
+            keys.append(new_key)
+        codes[(codes == code) & has_fog] = keys.index(new_key)
+    return codes, keys
+
+
+# =============================================================================
+# GUI
+# =============================================================================
+
 class MarineWeatherGUI:
     """GUI designed for NBM Oceanic weather grid builder parameterization."""
 
@@ -112,32 +328,20 @@ class MarineWeatherGUI:
         self.master = master
         self.callback = callback
         self.master.title("NBM Oceanic Grid Builder")
-        # Resizable + a modest minimum size. The content itself now scrolls
-        # (see _build_ui), so this is a starting size, not a hard ceiling -
-        # unlike the old fixed geometry() call, nothing gets clipped off
-        # the bottom of the window if it renders shorter than expected.
-        self.master.geometry("640x720")
+        self.master.geometry("660x760")
         self.master.minsize(520, 360)
         self.master.resizable(True, True)
         self._build_ui()
 
     def _build_ui(self):
-        # Button bar is packed FIRST, directly on the window (not inside the
-        # scrollable canvas below), and reserves its space at the bottom.
-        # This is the fix for the "GUI is too short / nothing happens when I
-        # click Run" problem: previously all widgets - including Run/Cancel -
-        # were packed into one fixed-size, non-scrolling frame, so on any
-        # window/screen shorter than the full stack of 12 sliders, the
-        # button bar was pushed below the visible/clickable area entirely.
+        # Button bar packed first, directly on the window, so Run/Cancel are
+        # always reachable; everything else scrolls.
         self.button_frame = gui.ButtonFrame(
             self.master, run_text="Process NBM Grids", run_command=self._run,
             cancel_command=self._cancel, run_color="lightgreen",
         )
         self.button_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=15, pady=(5, 15))
 
-        # Everything else lives inside a scrollable canvas, so if the
-        # threshold panel is taller than the window, the user gets a
-        # scrollbar instead of hidden/unreachable widgets.
         scroll_container = tk.Frame(self.master)
         scroll_container.pack(fill=tk.BOTH, expand=True, padx=15, pady=(15, 0))
 
@@ -149,27 +353,15 @@ class MarineWeatherGUI:
 
         main = tk.Frame(canvas)
         main_window = canvas.create_window((0, 0), window=main, anchor="nw")
-
-        def _sync_scrollregion(_event=None):
-            canvas.configure(scrollregion=canvas.bbox("all"))
-
-        def _sync_width(event):
-            # Keep the inner frame the same width as the canvas viewport so
-            # labels/sliders don't get horizontally clipped or force a
-            # horizontal scrollbar too.
-            canvas.itemconfigure(main_window, width=event.width)
-
-        main.bind("<Configure>", _sync_scrollregion)
-        canvas.bind("<Configure>", _sync_width)
+        main.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(main_window, width=e.width))
 
         def _on_mousewheel(event):
             if getattr(event, "delta", 0):
-                canvas.yview_scroll(int(-event.delta / 120), "units")  # Windows / macOS
+                canvas.yview_scroll(int(-event.delta / 120), "units")
             else:
-                canvas.yview_scroll(-1 if event.num == 4 else 1, "units")  # Linux
+                canvas.yview_scroll(-1 if event.num == 4 else 1, "units")
 
-        # Only active while the cursor is over the canvas, so this doesn't
-        # hijack scrolling in the rest of the GFE Tk application.
         canvas.bind("<Enter>", lambda _e: (
             canvas.bind_all("<MouseWheel>", _on_mousewheel),
             canvas.bind_all("<Button-4>", _on_mousewheel),
@@ -183,11 +375,10 @@ class MarineWeatherGUI:
 
         main.configure(padx=15, pady=15)
 
-        # Title Block
         tk.Label(main, text="NBM Oceanic Grid Builder", font=("Arial", 16, "bold")).pack(pady=(0, 5))
-        tk.Label(main, text="Model Context: NBMOceanic (PoP6 6-hr • TstmPrb3 3-hr • QPF 6-hr)", font=("Arial", 10, "italic"), fg="navy").pack(pady=(0, 15))
+        tk.Label(main, text="Builds 6-hour Wx grids from NBMOceanic (PoP6 • thunder chance • QPF 6-hr)",
+                 font=("Arial", 10, "italic"), fg="navy").pack(pady=(0, 15))
 
-        # Build Mode Frame
         mode_frame = tk.LabelFrame(main, text="Execution Mode", padx=15, pady=10)
         mode_frame.pack(fill=tk.X, pady=(0, 10))
         self.build_mode_group = gui.RadioGroup(
@@ -200,7 +391,6 @@ class MarineWeatherGUI:
         )
         self.build_mode_group.pack(anchor=tk.W)
 
-        # Data Alignment Frame
         align_frame = tk.LabelFrame(main, text="Data Alignment", padx=15, pady=10)
         align_frame.pack(fill=tk.X, pady=(0, 10))
         self.pop6_shift_var = tk.BooleanVar(value=DEFAULT_POP6_SHIFT_ENABLED)
@@ -212,113 +402,129 @@ class MarineWeatherGUI:
         tk.Label(
             align_frame,
             text="PoP6 grids have been observed labeled 6 hours ahead of the period they actually "
-                 "apply to (e.g. a 12z QPF period matches an 18z-labeled PoP6 grid). "
-                 "Leave this checked unless you've confirmed the offset is no longer present.",
-            font=("Arial", 9), fg="gray", wraplength=520, justify=tk.LEFT,
+                 "apply to. Leave this checked unless you've confirmed the offset is gone.",
+            font=("Arial", 9), fg="gray", wraplength=540, justify=tk.LEFT,
         ).pack(anchor=tk.W, pady=(4, 0))
 
-        # Diagnostics Frame
         diag_frame = tk.LabelFrame(main, text="Diagnostics", padx=15, pady=10)
         diag_frame.pack(fill=tk.X, pady=(0, 10))
         self.show_diagnostics_var = tk.BooleanVar(value=DEFAULT_SHOW_DIAGNOSTICS)
         tk.Checkbutton(
             diag_frame,
-            text="Show diagnostic text in the results log (raw grid stats, resolved thresholds, "
-                 "carry-forward notices, etc.)",
+            text="Show diagnostic text in the results log (grid stats, thresholds, coverage counts)",
             variable=self.show_diagnostics_var,
         ).pack(anchor=tk.W)
-        tk.Label(
-            diag_frame,
-            text="Off by default to keep the results log short for routine runs. Turn on when "
-                 "troubleshooting - e.g. checking Visibility unit stats or Temperature carry-forward "
-                 "behavior.",
-            font=("Arial", 9), fg="gray", wraplength=520, justify=tk.LEFT,
-        ).pack(anchor=tk.W, pady=(4, 0))
 
         defaults = _get_nbm_default_cfg()
 
-        # Stratiform Probability Thresholds
-        pop_frame = tk.LabelFrame(main, text="Stratiform Probability Thresholds - PoP6 (%)", padx=15, pady=10)
-        pop_frame.pack(fill=tk.X, pady=(0, 10))
+        # Thunderstorms
+        tstm_frame = tk.LabelFrame(main, text="Thunderstorms - 6-h chance (%)", padx=15, pady=10)
+        tstm_frame.pack(fill=tk.X, pady=(0, 10))
+        tk.Label(tstm_frame, text="6-h thunder chance from:", font=("Arial", 10, "bold")).pack(anchor=tk.W)
+        self.tstm_source_var = tk.StringVar(value=DEFAULT_TSTM_SOURCE)
+        for src in (TSTM_NBM6, TSTM_MAX3, TSTM_EITHER3):
+            tk.Radiobutton(tstm_frame, text=src, variable=self.tstm_source_var, value=src,
+                           command=self._apply_source_preset).pack(anchor=tk.W)
+        tk.Label(
+            tstm_frame,
+            text="Thresholds below are set so each coverage word covers about as much water as "
+                 "GOES lightning showed (91 six-hour windows, Dec 2025 - Nov 2026). Choosing a "
+                 "source moves them to that source's tuned set.",
+            font=("Arial", 9), fg="gray", wraplength=540, justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(2, 6))
 
+        self.tstm_isolated_slider = gui.ThresholdSlider(
+            tstm_frame, label="Isolated (Iso) ≥", min_value=5, max_value=30,
+            default=int(defaults["tstm_isolated"]), resolution=5, var_type=int,
+        )
+        self.tstm_isolated_slider.pack(fill=tk.X)
+        self.tstm_sct_slider = gui.ThresholdSlider(
+            tstm_frame, label="Scattered (Sct) ≥", min_value=5, max_value=50,
+            default=int(defaults["tstm_scattered"]), resolution=5, var_type=int,
+        )
+        self.tstm_sct_slider.pack(fill=tk.X, pady=(5, 0))
+        self.tstm_num_slider = gui.ThresholdSlider(
+            tstm_frame, label="Numerous (Num) ≥", min_value=10, max_value=75,
+            default=int(defaults["tstm_numerous"]), resolution=5, var_type=int,
+        )
+        self.tstm_num_slider.pack(fill=tk.X, pady=(5, 0))
+        self.tstm_widespread_slider = gui.ThresholdSlider(
+            tstm_frame, label="Widespread (Wide) ≥", min_value=15, max_value=90,
+            default=int(defaults["tstm_widespread"]), resolution=5, var_type=int,
+        )
+        self.tstm_widespread_slider.pack(fill=tk.X, pady=(5, 0))
+
+        tk.Label(tstm_frame, text="Before classifying, the thunder chance gets:",
+                 font=("Arial", 10, "bold")).pack(anchor=tk.W, pady=(6, 0))
+        self.thunder_spread_var = tk.StringVar(value=TSTM_PRESETS[DEFAULT_TSTM_SOURCE][1])
+        for value, label in ((SPREAD_NMAX, "Neighbourhood max (highest chance within N cells)"),
+                             (SPREAD_SMOOTH, "Smoothing (slider at the bottom)"),
+                             (SPREAD_NONE, "Nothing")):
+            tk.Radiobutton(tstm_frame, text=label, variable=self.thunder_spread_var, value=value).pack(anchor=tk.W)
+        self.neighbourhood_slider = gui.ThresholdSlider(
+            tstm_frame, label="Neighbourhood size (cells, tuned on 10 km cells)", min_value=3, max_value=9,
+            default=DEFAULT_NEIGHBOURHOOD_CELLS, resolution=2, var_type=int,
+        )
+        self.neighbourhood_slider.pack(fill=tk.X, pady=(2, 4))
+        self.t_with_rw_var = tk.BooleanVar(value=DEFAULT_T_WITH_RW)
+        tk.Checkbutton(tstm_frame, text="Thunderstorms come with showers (RW/SW ^ T: \"showers and tstms\")",
+                       variable=self.t_with_rw_var).pack(anchor=tk.W)
+        self.thunder_plus_var = tk.BooleanVar(value=DEFAULT_THUNDER_PLUS)
+        tk.Checkbutton(tstm_frame, text="Heavy \"+\" on T where QPF is heavy (old behaviour; \"+T\" reads as severe)",
+                       variable=self.thunder_plus_var).pack(anchor=tk.W)
+
+        # Stratiform probability
+        pop_frame = tk.LabelFrame(main, text="Rain / Snow - PoP6 (%)", padx=15, pady=10)
+        pop_frame.pack(fill=tk.X, pady=(0, 10))
         self.pop_slight_chance_slider = gui.ThresholdSlider(
             pop_frame, label="Slight Chance (SChc) ≥", min_value=5, max_value=30,
             default=int(defaults["pop_slight_chance"]), resolution=5, var_type=int,
         )
         self.pop_slight_chance_slider.pack(fill=tk.X)
-
         self.pop_chance_slider = gui.ThresholdSlider(
             pop_frame, label="Chance (Chc) ≥", min_value=15, max_value=40,
             default=int(defaults["pop_chance"]), resolution=5, var_type=int,
         )
         self.pop_chance_slider.pack(fill=tk.X, pady=(5, 0))
-
         self.pop_likely_slider = gui.ThresholdSlider(
             pop_frame, label="Likely (Lkly) ≥", min_value=30, max_value=80,
             default=int(defaults["pop_likely"]), resolution=5, var_type=int,
         )
         self.pop_likely_slider.pack(fill=tk.X, pady=(5, 0))
-
         self.pop_definite_slider = gui.ThresholdSlider(
             pop_frame, label="Definite (Def) ≥", min_value=60, max_value=100,
             default=int(defaults["pop_definite"]), resolution=5, var_type=int,
         )
         self.pop_definite_slider.pack(fill=tk.X, pady=(5, 0))
-
-        # Convective Coverage Thresholds
-        tstm_frame = tk.LabelFrame(main, text="Convective Coverage Thresholds - TstmPrb3 (%)", padx=15, pady=10)
-        tstm_frame.pack(fill=tk.X, pady=(0, 10))
-
-        self.tstm_isolated_slider = gui.ThresholdSlider(
-            tstm_frame, label="Isolated (Iso) ≥", min_value=5, max_value=25,
-            default=int(defaults["tstm_isolated"]), resolution=5, var_type=int,
+        self.convective_rain_var = tk.BooleanVar(value=DEFAULT_CONVECTIVE_RAIN)
+        tk.Checkbutton(pop_frame, text="Write rain as showers (RW with Iso/Sct/Num/Wide instead of R with SChc/Chc/Lkly/Def)",
+                       variable=self.convective_rain_var, wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 0))
+        self.snow_temp_slider = gui.ThresholdSlider(
+            pop_frame, label="Snow where temperature ≤ (F)", min_value=30, max_value=38,
+            default=DEFAULT_SNOW_TEMP_F, resolution=1, var_type=int,
         )
-        self.tstm_isolated_slider.pack(fill=tk.X)
+        self.snow_temp_slider.pack(fill=tk.X, pady=(5, 0))
 
-        self.tstm_sct_slider = gui.ThresholdSlider(
-            tstm_frame, label="Scattered (Sct) ≥", min_value=15, max_value=45,
-            default=int(defaults["tstm_scattered"]), resolution=5, var_type=int,
-        )
-        self.tstm_sct_slider.pack(fill=tk.X, pady=(5, 0))
-
-        self.tstm_num_slider = gui.ThresholdSlider(
-            tstm_frame, label="Numerous (Num) ≥", min_value=35, max_value=75,
-            default=int(defaults["tstm_numerous"]), resolution=5, var_type=int,
-        )
-        self.tstm_num_slider.pack(fill=tk.X, pady=(5, 0))
-
-        self.tstm_widespread_slider = gui.ThresholdSlider(
-            tstm_frame, label="Widespread (Wide) ≥", min_value=55, max_value=90,
-            default=int(defaults["tstm_widespread"]), resolution=5, var_type=int,
-        )
-        self.tstm_widespread_slider.pack(fill=tk.X, pady=(5, 0))
-
-        # QPF Intensity Thresholds
-        qpf_frame = tk.LabelFrame(main, text="QPF Intensity Thresholds (in / 6-hr)", padx=15, pady=10)
+        # QPF intensity
+        qpf_frame = tk.LabelFrame(main, text="Intensity - QPF (in / 6-hr)", padx=15, pady=10)
         qpf_frame.pack(fill=tk.X, pady=(0, 10))
-
         self.qpf_minimum_slider = gui.ThresholdSlider(
             qpf_frame, label="Noise floor (round to 0) <", min_value=0.01, max_value=0.05,
             default=defaults["qpf_minimum"], resolution=0.01, var_type=float,
         )
         self.qpf_minimum_slider.pack(fill=tk.X)
-
         self.qpf_moderate_slider = gui.ThresholdSlider(
             qpf_frame, label="Moderate (m) ≥", min_value=0.10, max_value=0.50,
             default=defaults["qpf_moderate"], resolution=0.05, var_type=float,
         )
         self.qpf_moderate_slider.pack(fill=tk.X, pady=(5, 0))
-
         self.qpf_heavy_slider = gui.ThresholdSlider(
             qpf_frame, label="Heavy (+) ≥", min_value=0.25, max_value=1.00,
             default=defaults["qpf_heavy"], resolution=0.05, var_type=float,
         )
         self.qpf_heavy_slider.pack(fill=tk.X, pady=(5, 0))
 
-        # Fog / Visibility. Fog ("F" in the Wx grid) comes from NBM
-        # Oceanic's native Visibility grid - the T/Td/SST-derived approach
-        # was tried and scrapped (Temperature's 6-hourly-only availability
-        # made it unreliable; Visibility is 3-hourly like the Fcst Wx loop).
+        # Fog
         fog_frame = tk.LabelFrame(main, text="Fog / Visibility (NM)", padx=15, pady=10)
         fog_frame.pack(fill=tk.X, pady=(0, 10))
         self.fog_vis_slider = gui.ThresholdSlider(
@@ -328,17 +534,27 @@ class MarineWeatherGUI:
         self.fog_vis_slider.pack(fill=tk.X)
         tk.Label(
             fog_frame,
-            text="NBM Oceanic visibility is copied directly into the Fcst Visibility grid every run. "
-                 "Points below this threshold also get \u201cF\u201d (fog) added to the Wx grid, "
-                 "alongside any rain/snow/thunder already there.",
-            font=("Arial", 9), fg="gray", wraplength=520, justify=tk.LEFT,
+            text="NBM visibility is copied into Fcst Visibility (3-hourly). Patchy F goes in the 6-h Wx "
+                 "where the lower of the period's two visibilities is below this threshold.",
+            font=("Arial", 9), fg="gray", wraplength=540, justify=tk.LEFT,
         ).pack(anchor=tk.W, pady=(4, 0))
 
-        # Spatial Smoothing Control
         smoothing_frame = tk.LabelFrame(main, text="Smoothing Context", padx=15, pady=10)
         smoothing_frame.pack(fill=tk.X, pady=(0, 15))
-        self.smoothing_slider = gui.SmoothingSlider(smoothing_frame, min_value=0, max_value=15, default=DEFAULT_SMOOTHING, label="Gaussian Filter Sigma Rule:")
+        self.smoothing_slider = gui.SmoothingSlider(smoothing_frame, min_value=0, max_value=15,
+                                                    default=DEFAULT_SMOOTHING, label="Gaussian Filter Sigma Rule:")
         self.smoothing_slider.pack(fill=tk.X)
+
+    def _apply_source_preset(self):
+        preset = TSTM_PRESETS.get(self.tstm_source_var.get())
+        if not preset:
+            return
+        th, spread = preset
+        self.thunder_spread_var.set(spread)
+        for slider, value in zip(
+            (self.tstm_isolated_slider, self.tstm_sct_slider, self.tstm_num_slider, self.tstm_widespread_slider), th
+        ):
+            slider.var.set(value)
 
     def _run(self):
         self.callback({
@@ -347,6 +563,13 @@ class MarineWeatherGUI:
             "pop6_shift_hours": 6 if self.pop6_shift_var.get() else 0,
             "show_diagnostics": bool(self.show_diagnostics_var.get()),
             "fog_vis_threshold_nm": float(self.fog_vis_slider.get_value()),
+            "tstm_source": self.tstm_source_var.get(),
+            "thunder_spread": self.thunder_spread_var.get(),
+            "neighbourhood_cells": int(self.neighbourhood_slider.get_value()),
+            "t_with_rw": bool(self.t_with_rw_var.get()),
+            "thunder_plus": bool(self.thunder_plus_var.get()),
+            "convective_rain": bool(self.convective_rain_var.get()),
+            "snow_temp_f": float(self.snow_temp_slider.get_value()),
             "pop_slight_chance": float(self.pop_slight_chance_slider.get_value()),
             "pop_chance": float(self.pop_chance_slider.get_value()),
             "pop_likely": float(self.pop_likely_slider.get_value()),
@@ -366,11 +589,15 @@ class MarineWeatherGUI:
         self.master.destroy()
 
 
-class Procedure(SmartScript.SmartScript):
+# =============================================================================
+# Procedure
+# =============================================================================
+
+class Procedure(_BASE):
     """Marine weather processor driving off native NBM Oceanic products."""
 
     def __init__(self, dbss):
-        SmartScript.SmartScript.__init__(self, dbss)
+        _BASE.__init__(self, dbss)
         self.output_log: List[str] = []
 
     def log(self, message: str):
@@ -378,46 +605,18 @@ class Procedure(SmartScript.SmartScript):
         self.output_log.append(message)
 
     def _log_diag(self, message: str):
-        """
-        Same as log(), but only actually logs when the "Show diagnostic
-        text" checkbox was enabled (self._show_diagnostics, default False).
-        Used for verbose troubleshooting info - raw grid stats, resolved
-        threshold dumps, carry-forward notices - that would otherwise clog
-        up the results log on every routine run.
-        """
         if getattr(self, "_show_diagnostics", False):
             self.log(message)
 
     def _log_warning(self, message: str):
-        """
-        Same as log(), but also flags this run as having had an issue
-        (self._had_issues). Used for anything that means the run wasn't a
-        clean, fully-successful pass - missing mandatory elements, skipped
-        periods, reverted thresholds, exceptions, etc. The results popup
-        always shows when this flag is set, regardless of the Diagnostics
-        checkbox, since these are real problems worth surfacing - not
-        optional troubleshooting detail.
-        """
         self._had_issues = True
         self.log(message)
 
     def _show_results_popup(self):
         """
-        Safely render execution summaries back into the GFE interface workspace.
-
-        Critical detail: after _show_gui()'s root Tk() is destroy()'d in
-        _run()/_cancel(), tkinter automatically resets tk._default_root to
-        None. So by the time this runs, there is usually no existing Tk
-        root - and simply falling back to a bare print() (as a prior
-        version of this method did) means NO window is ever created at
-        all: the tool silently completes with zero visible feedback.
-
-        The fix: if there's no live root to attach a Toplevel to, create a
-        fresh tk.Tk() for the popup itself and actually pump its event loop
-        (mainloop()), rather than just printing. If we ARE attaching to an
-        existing live root, use wait_window() instead of mainloop() (a
-        second mainloop() on top of a live root can misbehave) so the
-        popup still blocks until closed and actually gets drawn.
+        Render the run log. After the parameter window's Tk root is destroyed,
+        tkinter resets tk._default_root to None, so create a fresh root and pump
+        its event loop when there is no live root to attach to.
         """
         output_text = "\n".join(self.output_log) if self.output_log else "No logs compiled."
         parent = getattr(tk, "_default_root", None)
@@ -436,20 +635,12 @@ class Procedure(SmartScript.SmartScript):
             win.title("NBM Oceanic Generation Log")
             win.protocol("WM_DELETE_WINDOW", win.destroy)
             win.bind("<Escape>", lambda _e: win.destroy())
-
             gui.ResultsPopup(win, "Generation Metrics Output", output_text, readonly=True)
-
             try:
                 win.lift()
                 win.focus_force()
             except Exception:
                 pass
-
-            # This is the piece that was missing: without pumping an event
-            # loop here, the window object exists but is never actually
-            # rendered/interactive - it just silently sits there (or never
-            # appears at all) while execute() returns and the tool looks
-            # like it did nothing.
             if owns_root:
                 win.mainloop()
             else:
@@ -458,49 +649,107 @@ class Procedure(SmartScript.SmartScript):
             self.statusBarMsg(f"Logger window render bypassed. Check terminal: {e}", "S")
             print("\n=== NBM GENERATION SUMMARY METRICS ===")
             print(output_text)
-            import traceback
             traceback.print_exc()
 
+    def _make_tr(self, start_secs: int, hours: int):
+        from AbsTime import AbsTime
+        from TimeRange import TimeRange
+        return TimeRange(AbsTime(int(start_secs)), AbsTime(int(start_secs + hours * 3600)))
+
     def _shift_time_range(self, tr, hours: int):
-        """
-        Return a copy of ``tr`` shifted forward by ``hours`` hours. Used to
-        compensate for PoP6 grids being labeled 6 hours ahead of the period
-        they actually apply to (confirmed: a QPF/Wx period labeled 12z
-        matches the PoP6 grid labeled 18z, i.e. grid_tr + 6h) - so PoP6
-        needs to be fetched from grid_tr + hours to line up with QPF/other
-        NBM Oceanic elements for the same nominal period.
-
-        This uses the standard AWIPS GFE AbsTime/TimeRange pattern
-        (AbsTime supports +/- in whole seconds; TimeRange(start, end)
-        constructs a new range) - this hasn't been independently verified
-        against your runtime the way other fixes in this file have been,
-        so if PoP6 still looks misaligned with the checkbox enabled, this
-        is the first place to check. Any failure here is caught and
-        logged loudly (not swallowed) with a fallback to the unshifted
-        time range, so a broken shift can't silently continue producing
-        the very misalignment this exists to fix.
-        """
-
+        """Copy of ``tr`` shifted forward by ``hours`` (PoP6 labelling offset)."""
         if not hours:
             return tr
-
         try:
-            from AbsTime import AbsTime
-            from TimeRange import TimeRange
-
-            offset_seconds = int(hours) * 3600
-            new_start = AbsTime(tr.startTime().unixTime() + offset_seconds)
-            new_end = AbsTime(tr.endTime().unixTime() + offset_seconds)
-            return TimeRange(new_start, new_end)
+            return self._make_tr(tr.startTime().unixTime() + int(hours) * 3600,
+                                 int((tr.endTime().unixTime() - tr.startTime().unixTime()) // 3600))
         except Exception as exc:
-            self.log(
-                f"Could not shift time range by {hours}h for PoP6 alignment ({exc}); "
-                f"using the unshifted time range instead - PoP6 may still be misaligned."
-            )
+            self.log(f"Could not shift time range by {hours}h for PoP6 alignment ({exc}); "
+                     f"using the unshifted time range - PoP6 may still be misaligned.")
             return tr
 
+    def _periods(self, timeRange) -> list:
+        """6-h periods (00/06/12/18Z boundaries) lying wholly inside the selected time range."""
+        step = PERIOD_HOURS * 3600
+        start = int(timeRange.startTime().unixTime())
+        end = int(timeRange.endTime().unixTime())
+        t = start + (-start % step)
+        out = []
+        while t + step <= end:
+            out.append(self._make_tr(t, PERIOD_HOURS))
+            t += step
+        return out
+
+    def _wx_targets(self, tr6, build_mode, edit_mask):
+        """[(time range, existing (values, keys) or None)] to write for one 6-h period."""
+        keep = build_mode.startswith("Enhance") or edit_mask is not None
+        if not keep:
+            return [(tr6, None)]
+        try:
+            infos = self.getGridInfo("Fcst", "Wx", "SFC", tr6) or []
+        except Exception:
+            infos = []
+        s6, e6 = int(tr6.startTime().unixTime()), int(tr6.endTime().unixTime())
+        out = []
+        for info in infos:
+            g = info.gridTime()
+            s = max(s6, int(g.startTime().unixTime()))
+            e = min(e6, int(g.endTime().unixTime()))
+            if e <= s:
+                continue
+            tr = self._make_tr(s, (e - s) // 3600) if (e - s) % 3600 == 0 else tr6
+            out.append((tr, self.getGrids("Fcst", "Wx", "SFC", g, mode="First", noDataError=0)))
+        if not out:
+            return [(tr6, None)]
+        covered = sum(int(t.endTime().unixTime()) - int(t.startTime().unixTime()) for t, _ in out)
+        if covered < e6 - s6:  # gaps in the existing grids: write the whole period instead
+            return [(tr6, out[0][1])]
+        return out
+
+    def _merge_wx(self, codes, local_keys, base, active, build_mode, shape):
+        """NBM codes merged onto `base` -> (int8 grid, keys), or None if keys overflow int8."""
+        if base is not None:
+            wx_values, old_keys = base
+            keys = list(old_keys)
+            updated = np.array(wx_values, dtype=np.int16, copy=True)
+        else:
+            keys = [NO_WX]
+            updated = np.zeros(shape, dtype=np.int16)
+        no_idx = self.getIndex(NO_WX, keys)
+        if not build_mode.startswith("Enhance") or base is None:
+            updated[active] = no_idx
+        put = codes > 0  # Enhance keeps existing weather where NBM has none
+        for code in np.unique(codes[put]):
+            key = local_keys[int(code)]
+            mask = put & (codes == code)
+            if key == FOG_KEY:
+                # Fog where NBM has no other weather: join it to what the grid holds there.
+                for old in np.unique(updated[mask]):
+                    old_key = keys[int(old)] if int(old) < len(keys) else NO_WX
+                    if old_key == NO_WX:
+                        new_key = FOG_KEY
+                    elif has_fog_key(old_key):
+                        continue
+                    else:
+                        new_key = f"{old_key}^{FOG_KEY}"
+                    updated[mask & (updated == old)] = self.getIndex(new_key, keys)
+                continue
+            updated[mask] = self.getIndex(key, keys)
+        if len(keys) > 127:
+            return None
+        return updated.astype(np.int8), keys
+
+    def _fetch(self, element, tr):
+        return grid_fetch.get_grid(self, MODEL_NAME, element, "SFC", tr, run_depth=4)
+
+    def _grid_shape(self):
+        try:
+            return tuple(self.getGridShape())
+        except Exception:
+            return tuple(self.empty().shape)
+
     def execute(self, editArea, timeRange, varDict=None):
-        """Main execution iteration loop mapped over GFE selection range."""
+        """Main execution loop over the 6-h periods in the GFE selection."""
         self.output_log = []
         self._had_issues = False
         self.log("execute() invoked.")
@@ -511,404 +760,174 @@ class Procedure(SmartScript.SmartScript):
                 self.statusBarMsg("NBM Build Cancelled", "S")
                 return
 
-        # Everything from here down is wrapped so that _show_results_popup()
-        # ALWAYS fires in the `finally` block - including on a hard crash.
-        # Previously, any uncaught exception mid-run (or a silent `continue`
-        # deep in the per-period loop) meant execute() could die with zero
-        # visible feedback: no popup, no dialog, nothing but whatever
-        # printed before the failure. That's the most likely explanation
-        # for "tool runs but nothing happens after Run": something is
-        # throwing (or silently skipping every period) and there was no
-        # guarantee you'd ever see why.
         try:
             build_mode = varDict.get("build_mode", DEFAULT_BUILD_MODE)
-            smoothing = varDict["smoothing"]
+            smoothing = varDict.get("smoothing", DEFAULT_SMOOTHING)
             pop6_shift_hours = varDict.get("pop6_shift_hours", 6 if DEFAULT_POP6_SHIFT_ENABLED else 0)
             self._show_diagnostics = bool(varDict.get("show_diagnostics", DEFAULT_SHOW_DIAGNOSTICS))
             fog_vis_threshold_nm = varDict.get("fog_vis_threshold_nm", DEFAULT_FOG_VIS_THRESHOLD_NM)
             if fog_vis_threshold_nm <= 0:
-                self._log_warning(f"WARNING: fog_vis_threshold_nm ({fog_vis_threshold_nm}) must be positive. Reverting to default {DEFAULT_FOG_VIS_THRESHOLD_NM} NM.")
+                self._log_warning(f"WARNING: fog threshold ({fog_vis_threshold_nm}) must be positive. "
+                                  f"Reverting to {DEFAULT_FOG_VIS_THRESHOLD_NM} NM.")
                 fog_vis_threshold_nm = DEFAULT_FOG_VIS_THRESHOLD_NM
+            tstm_source = varDict.get("tstm_source", DEFAULT_TSTM_SOURCE)
+            thunder_spread = varDict.get("thunder_spread",
+                                         TSTM_PRESETS.get(tstm_source, (None, DEFAULT_THUNDER_SPREAD))[1])
+            n_cells = int(varDict.get("neighbourhood_cells", DEFAULT_NEIGHBOURHOOD_CELLS))
+            opts = {
+                "t_with_rw": bool(varDict.get("t_with_rw", DEFAULT_T_WITH_RW)),
+                "thunder_plus": bool(varDict.get("thunder_plus", DEFAULT_THUNDER_PLUS)),
+                "convective_rain": bool(varDict.get("convective_rain", DEFAULT_CONVECTIVE_RAIN)),
+                "snow_temp_f": float(varDict.get("snow_temp_f", DEFAULT_SNOW_TEMP_F)),
+            }
 
-            # Parse config rules and bind structural overrides, then validate
-            # that each threshold family is still monotonically increasing
-            # (GUI sliders are independent, so a user could otherwise set
-            # e.g. pop_chance above pop_likely).
             cfg = _get_nbm_default_cfg()
+            if "tstm_source" in varDict and not any(k in varDict for k in _TSTM_TIERS):
+                cfg.update(dict(zip(_TSTM_TIERS, map(float, TSTM_THRESHOLDS_BY_SOURCE[tstm_source]))))
             for key in cfg:
                 if key in varDict:
                     cfg[key] = varDict[key]
             cfg = _validate_cfg(cfg, self._log_warning)
             self._log_diag(f"Resolved thresholds: {cfg}")
+            self._log_diag(f"Options: thunder source={tstm_source}, spread={thunder_spread} ({n_cells} cells), {opts}")
 
-            # Interrogate grid layout context
-            gridinfos = self.getGridInfo("Fcst", "Wx", "SFC", timeRange)
-            if not gridinfos:
-                self._log_warning("No writable Forecast Wx grids located in time interval. Nothing to do.")
-                self.statusBarMsg("No writable Forecast Wx grids located in time interval.", "S")
+            periods = self._periods(timeRange)
+            if not periods:
+                self._log_warning("No whole 6-h period (00/06/12/18Z to +6 h) inside the selected time range. "
+                                  "Select whole 6-h blocks; nothing was written.")
                 return
 
-            # Isolate baseline forecast execution masks
             try:
                 ea = editArea if editArea is not None else self.getActiveEditArea()
-                edit_mask = None if (ea is None or (hasattr(ea, "isEmpty") and ea.isEmpty())) else ea.getGrid().getNDArray().astype(bool)
+                edit_mask = None if (ea is None or (hasattr(ea, "isEmpty") and ea.isEmpty())) \
+                    else ea.getGrid().getNDArray().astype(bool)
             except Exception as exc:
-                self._log_warning(f"Could not resolve an edit-area mask ({exc}); proceeding unmasked (full domain).")
+                self._log_warning(f"Could not resolve an edit-area mask ({exc}); proceeding unmasked.")
                 edit_mask = None
 
             self.log("=" * 80)
-            self.log(f"LAUNCHING NBM OCEANIC COMPREHENSIVE ENGINE")
-            self.log(f"Target Basis Model: {MODEL_NAME} | Mode: {build_mode}")
-            self._log_diag(f"PoP6 time-shift: {'+' + str(pop6_shift_hours) + 'h' if pop6_shift_hours else 'disabled'}")
-            self._log_diag(f"Fog visibility threshold: < {fog_vis_threshold_nm} NM (element: {VISIBILITY_ELEMENT_NAME})")
-            self.log(f"Periods in range: {len(gridinfos)}")
+            self.log("NBM OCEANIC 6-HOUR WX BUILD")
+            self.log(f"Model: {MODEL_NAME} | Mode: {build_mode} | Thunder: {tstm_source}")
+            self.log(f"6-h periods in range: {len(periods)}")
             self.log("=" * 80)
 
-            periods_processed = 0
-            total_periods = len(gridinfos)
-
-            # Temperature is only available every 6 hours, but this loop
-            # runs 3-hourly (matching TstmPrb3/Fcst Wx). Unlike PoP6/QPF,
-            # querying Temperature at an "off" 3-hr sub-period returns None
-            # rather than resolving to the containing 6-hr grid - so without
-            # this cache, is_snow silently defaults to False every other
-            # period, meaning winter weather periodically drops out and
-            # comes back. Carry the last successfully-fetched Temperature
-            # grid forward and reuse it for any period where the fetch
-            # comes back empty.
+            sigma = smoothing * 0.5
+            smooth = (lambda a: ndimage.gaussian_filter(a, sigma=sigma, mode="nearest")) if smoothing > 0 \
+                else (lambda a: a)
             last_known_temp_f = None
+            done = 0
 
-            for i, gridinfo in enumerate(gridinfos):
-                grid_tr = gridinfo.gridTime()
-                self.statusBarMsg(f"Evaluating NBM Grid Step {i+1}/{total_periods}", "R")
-
-                # Each period is individually isolated: an exception fetching
-                # or classifying one period logs a full traceback and moves
-                # on, instead of silently aborting the entire run (which is
-                # what a bare uncaught exception here would otherwise do).
+            for i, tr6 in enumerate(periods):
+                self.statusBarMsg(f"NBM 6-h period {i + 1}/{len(periods)}", "R")
                 try:
-                    # Route all grid retrieval calls exclusively through the
-                    # grid_fetch engine, using Smart-Tool-facing element names.
-                    # grid_fetch consults model_aliases.parameter_overrides to
-                    # translate these into whatever native field name NBM
-                    # Oceanic actually stores them under (e.g.
-                    # "Temperature" -> "T"), so this call site no longer
-                    # needs to hard-code native names.
-                    #
-                    # PoP6 grids are labeled 6 hours ahead of the period they
-                    # actually apply to (confirmed: a QPF/Wx period labeled
-                    # 12z matches the PoP6 grid labeled 18z) - fetch it using a
-                    # separately shifted time range (checkbox-controlled) so
-                    # it lines up with everything else instead of the
-                    # unshifted grid_tr.
-                    pop_tr = self._shift_time_range(grid_tr, pop6_shift_hours)
-                    pop = grid_fetch.get_grid(self, MODEL_NAME, "PoP6", "SFC", pop_tr, run_depth=4)
-                    tstm_prb = grid_fetch.get_grid(self, MODEL_NAME, "TstmPrb3", "SFC", grid_tr, run_depth=4)
-                    qpf = grid_fetch.get_grid(self, MODEL_NAME, "QPF", "SFC", grid_tr, run_depth=4)
-                    temp_f = grid_fetch.get_grid(self, MODEL_NAME, "Temperature", "SFC", grid_tr, run_depth=4)
+                    start = int(tr6.startTime().unixTime())
+                    tr_a = self._make_tr(start, 3)
+                    tr_b = self._make_tr(start + 3 * 3600, 3)
+
+                    pop = self._fetch("PoP6", self._shift_time_range(tr6, pop6_shift_hours))
+                    qpf = self._fetch("QPF", tr6)
+                    if pop is None or qpf is None:
+                        self._log_warning(
+                            f"Period {i + 1} ({tr6}): mandatory NBM elements missing - "
+                            f"PoP6={'OK' if pop is not None else 'MISSING'}, "
+                            f"QPF={'OK' if qpf is not None else 'MISSING'}. Skipped.")
+                        continue
+
+                    p3a = self._fetch("TstmPrb3", tr_a)
+                    p3b = self._fetch("TstmPrb3", tr_b)
+                    p6 = self._fetch("TstmPrb6", tr6) if tstm_source == TSTM_NBM6 else None
+                    tstm, how = combine_thunder(p3a, p3b, p6, tstm_source)
+                    period_cfg = cfg
+                    if tstm_source == TSTM_NBM6 and p6 is None:
+                        msg = (f"Period {i + 1} ({tr6}): TstmPrb6 not found - used {how}. "
+                               f"(Check the element name in model_aliases for {MODEL_NAME}.)")
+                        nbm6 = tuple(float(x) for x in TSTM_THRESHOLDS_BY_SOURCE[TSTM_NBM6])
+                        if tuple(cfg[k] for k in _TSTM_TIERS) == nbm6 and "3-h" in how:
+                            # Sliders untouched: use the thresholds tuned for the 3-h combination.
+                            period_cfg = dict(cfg)
+                            period_cfg.update(zip(_TSTM_TIERS, map(float, TSTM_THRESHOLDS_BY_SOURCE[TSTM_MAX3])))
+                            msg += f" Thunder thresholds for this period: {TSTM_THRESHOLDS_BY_SOURCE[TSTM_MAX3]}."
+                        self._log_warning(msg)
+                    else:
+                        self._log_diag(f"Period {i + 1}: thunder chance from {how}")
+
+                    temp_f = self._fetch("Temperature", tr6)
                     if temp_f is not None:
                         last_known_temp_f = temp_f
                     elif last_known_temp_f is not None:
-                        self._log_diag(
-                            f"Step {i+1}/{total_periods} ({grid_tr}): Temperature not available "
-                            f"this period (6-hourly grid, off-cycle) - reusing last known Temperature grid."
-                        )
                         temp_f = last_known_temp_f
+                        self._log_diag(f"Period {i + 1}: Temperature missing - reusing last known grid.")
                     else:
-                        self._log_warning(
-                            f"Step {i+1}/{total_periods} ({grid_tr}): Temperature not available and "
-                            f"no prior period to carry forward from - rain/snow split defaults to rain "
-                            f"for this period."
-                        )
-                    vis_raw = grid_fetch.get_grid(self, MODEL_NAME, VISIBILITY_ELEMENT_NAME, "SFC", grid_tr, run_depth=4)
+                        self._log_warning(f"Period {i + 1} ({tr6}): Temperature missing - rain/snow split "
+                                          f"defaults to rain.")
 
-                    # Ensure mandatory grid vectors exist
-                    if pop is None or qpf is None:
-                        self._log_warning(
-                            f"Step {i+1}/{total_periods} ({grid_tr}): Mandatory NBM elements missing - "
-                            f"PoP={'OK' if pop is not None else 'MISSING'}, "
-                            f"QPF={'OK' if qpf is not None else 'MISSING'}. Step skipped."
-                        )
-                        continue
-
-                    # NBM Oceanic QPF is confirmed already in inches - no
-                    # unit conversion applied. (A prior version divided by
-                    # 25.4 assuming raw millimeters, which crushed every
-                    # value down ~25x and was the actual cause of
-                    # moderate/heavy intensity never triggering.)
-                    qpf_in = np.asarray(qpf, dtype=float)
-
-                    # Diagnostic only (first period): QPF pre-smoothing.
-                    # Compare max here against the post-smoothing max logged
-                    # below - if this one shows moderate/heavy values but
-                    # the post-smoothing one doesn't, smoothing is
-                    # flattening real peaks.
-                    if i == 0:
-                        self._log_diag(
-                            f"  QPF (in, no conversion applied), pre-smoothing: min={np.nanmin(qpf_in):.3f} "
-                            f"mean={np.nanmean(qpf_in):.3f} max={np.nanmax(qpf_in):.3f} "
-                            f"-- compare against moderate={cfg['qpf_moderate']} / heavy={cfg['qpf_heavy']}"
-                        )
-
-                    # Visibility is optional (not mandatory like PoP6/QPF) -
-                    # missing it just skips the visibility copy/fog step for
-                    # this period, everything else still runs.
-                    if vis_raw is not None:
-                        # NBM Oceanic visibility is confirmed already in
-                        # nautical miles - no unit conversion applied. (A
-                        # prior version divided by 1852 assuming raw
-                        # meters, which crushed every value down near zero
-                        # and was the actual cause of the "fog everywhere"
-                        # symptom.)
-                        vis_nm = np.asarray(vis_raw, dtype=float)
-                        # Diagnostic only (first period per run, to avoid
-                        # flooding the log): sanity-checks that "already in
-                        # NM" is actually correct. If max stays far below
-                        # what you'd expect for clear conditions (e.g. NM
-                        # values that look more like statute miles, km, or
-                        # meters), that assumption needs revisiting.
-                        if i == 0:
-                            self._log_diag(
-                                f"  Visibility (NM, no conversion applied): min={np.nanmin(vis_nm):.3f} "
-                                f"mean={np.nanmean(vis_nm):.3f} max={np.nanmax(vis_nm):.3f} "
-                                f"-- compare max against fog threshold ({fog_vis_threshold_nm} NM)"
-                            )
-                    else:
-                        vis_nm = None
-                        self._log_warning(
-                            f"Step {i+1}/{total_periods} ({grid_tr}): Visibility element "
-                            f"('{VISIBILITY_ELEMENT_NAME}') unavailable - skipping visibility "
-                            f"copy and fog classification for this period."
-                        )
-
-                    # Dynamic structural smoothing rules passed across continuous matrices
-                    if smoothing > 0:
-                        pop = ndimage.gaussian_filter(pop, sigma=smoothing * 0.5, mode="nearest")
-                        if tstm_prb is not None:
-                            tstm_prb = ndimage.gaussian_filter(tstm_prb, sigma=smoothing * 0.5, mode="nearest")
-                        qpf_in = ndimage.gaussian_filter(qpf_in, sigma=smoothing * 0.5, mode="nearest")
-                        if vis_nm is not None:
-                            vis_nm = ndimage.gaussian_filter(vis_nm, sigma=smoothing * 0.5, mode="nearest")
-
-                    # qpf_minimum is a noise floor, not an area gate: clip
-                    # anything below it (including any tiny negative
-                    # artifacts introduced by Gaussian smoothing) to exactly
-                    # zero. This keeps every QPF value cleanly inside one of
-                    # the four intensity tiers below, instead of falling
-                    # through all of them.
+                    pop = smooth(np.asarray(pop, dtype=float))
+                    qpf_in = smooth(np.asarray(qpf, dtype=float))  # NBM Oceanic QPF is in inches
                     qpf_in = np.where(qpf_in < cfg["qpf_minimum"], 0.0, qpf_in)
+                    if tstm is None:
+                        self._log_warning(f"Period {i + 1} ({tr6}): no thunder chance found (TstmPrb3/TstmPrb6) - "
+                                          f"no thunder this period.")
+                    else:
+                        tstm = spread_thunder(tstm, thunder_spread, n_cells, smooth)
 
-                    if i == 0:
-                        self._log_diag(
-                            f"  QPF (in), post-smoothing/clip: min={np.nanmin(qpf_in):.3f} "
-                            f"mean={np.nanmean(qpf_in):.3f} max={np.nanmax(qpf_in):.3f} "
-                            f"(smoothing sigma={smoothing * 0.5 if smoothing > 0 else 0})"
-                        )
+                    shape = np.shape(pop)
+                    active = edit_mask if edit_mask is not None else np.ones(shape, dtype=bool)
+                    codes, local_keys = classify_period(pop, tstm, qpf_in, temp_f, period_cfg, active=active, **opts)
 
-                    # Fetch existing base GFE spatial indices structure to assign modifications safely
-                    wx_grid = self.getGrids("Fcst", "Wx", "SFC", grid_tr, noDataError=0)
-                    if wx_grid is None:
-                        # Previously a bare `continue` with zero logging -
-                        # this made a missing/unwritable Fcst Wx grid for
-                        # this period indistinguishable from success.
-                        self._log_warning(
-                            f"Step {i+1}/{total_periods} ({grid_tr}): getGrids('Fcst','Wx',...) "
-                            f"returned None - no existing Wx grid to modify here. Step skipped."
-                        )
-                        continue
-
-                    wx_values, keys = wx_grid
-                    updated_wx = np.array(wx_values, dtype=np.int16, copy=True)
-
-                    no_wx = "<NoCov>:<NoWx>:<NoInten>:<NoVis>:"
-                    no_idx = self.getIndex(no_wx, keys)
-
-                    # Restrict structural modifications to the active edit mask domain boundaries
-                    active = edit_mask if edit_mask is not None else np.ones(wx_values.shape, dtype=bool)
-
-                    if build_mode.startswith("Build New"):
-                        updated_wx[active] = no_idx
-
-                    # Copy NBM Oceanic visibility directly into the Fcst
-                    # Visibility SFC grid, scoped to the active edit area
-                    # (same scoping every other element in this tool
-                    # respects). This happens unconditionally whenever
-                    # visibility data was available - independent of the
-                    # fog threshold below, which only controls the Wx "F"
-                    # classification, not whether the Visibility grid itself
-                    # gets updated.
-                    has_fog = np.zeros(wx_values.shape, dtype=bool)
-                    if vis_nm is not None:
+                    # Visibility: copy both 3-h grids into Fcst Visibility; fog from the lower one.
+                    vis_min = None
+                    for tr3 in (tr_a, tr_b):
+                        vis_raw = self._fetch(VISIBILITY_ELEMENT_NAME, tr3)
+                        if vis_raw is None:
+                            continue
+                        vis_nm = smooth(np.asarray(vis_raw, dtype=float))  # already nautical miles
+                        vis_min = vis_nm if vis_min is None else np.minimum(vis_min, vis_nm)
                         try:
-                            vis_fcst = self.getGrids("Fcst", "Visibility", "SFC", grid_tr, mode="First", noDataError=0)
+                            vis_fcst = self.getGrids("Fcst", "Visibility", "SFC", tr3, mode="First", noDataError=0)
                             if vis_fcst is not None:
-                                vis_fcst_out = np.array(vis_fcst, dtype=np.float32, copy=True)
-                                vis_fcst_out[active] = vis_nm[active].astype(np.float32)
+                                out = np.array(vis_fcst, dtype=np.float32, copy=True)
+                                out[active] = vis_nm[active].astype(np.float32)
                             else:
-                                vis_fcst_out = np.where(active, vis_nm, 0.0).astype(np.float32)
-                            # GFE's Java side expects float32 for SCALAR
-                            # grids specifically - numpy defaults to
-                            # float64 for all the arithmetic above, which
-                            # throws a Java-side type mismatch if handed
-                            # over uncast.
-                            self.createGrid("Fcst", "Visibility", "SCALAR", vis_fcst_out, grid_tr)
+                                out = np.where(active, vis_nm, 0.0).astype(np.float32)
+                            self.createGrid("Fcst", "Visibility", "SCALAR", out, tr3)
                         except Exception as exc:
-                            self._log_warning(
-                                f"Step {i+1}/{total_periods} ({grid_tr}): failed to copy NBM "
-                                f"visibility into Fcst Visibility - {exc}"
-                            )
-
-                        has_fog = (vis_nm < fog_vis_threshold_nm) & active
-
-                    # Area comes from PoP6 alone. QPF is used only downstream
-                    # for intensity tiering, never to gate whether a point is
-                    # "in" the precip area at all - PoP6 and QPF are
-                    # independently-noisy fields, and ANDing them together
-                    # only keeps their intersection, which is smaller and a
-                    # different shape than what PoP6 alone would show.
-                    has_precip = (pop >= cfg["pop_slight_chance"]) & active
-
-                    # Defensive validation: if TstmPrb3 is missing entirely, treat it as zero probability
-                    if tstm_prb is not None:
-                        # Same principle as above: convective area comes from
-                        # TstmPrb3 alone, not from TstmPrb3 ANDed with QPF.
-                        has_thunder = (tstm_prb >= cfg["tstm_isolated"]) & active
+                            self._log_warning(f"Period {i + 1}: failed to copy visibility for {tr3} - {exc}")
+                    if vis_min is None:
+                        self._log_warning(f"Period {i + 1} ({tr6}): no NBM visibility - no fog this period.")
                     else:
-                        tstm_prb = np.zeros(wx_values.shape, dtype=float)
-                        has_thunder = np.zeros(wx_values.shape, dtype=bool)
+                        codes, local_keys = add_fog(codes, local_keys, (vis_min < fog_vis_threshold_nm) & active)
 
-                    # Defensive validation: if Temperature is missing, default to rain (is_snow = False)
-                    # NBM Oceanic's "T" grid is a native GFE element and
-                    # follows GFE's Fahrenheit convention for temperature parms.
-                    if temp_f is not None:
-                        is_snow = (temp_f <= 32.0)
-                    else:
-                        is_snow = np.zeros(wx_values.shape, dtype=bool)
+                    if self._show_diagnostics:
+                        n_act = max(int(active.sum()), 1)
+                        for cov in ("Iso", "Sct", "Num", "Wide"):
+                            share = sum(int(((codes == c) & active).sum()) for c, k in enumerate(local_keys)
+                                        if f"{cov}:T:" in k) / n_act
+                            self.log(f"  Period {i + 1}: {cov} T on {100 * share:.1f}% of the edit area")
 
-                    # Execution Tier 1: Thunderstorms Mapping Mode
-                    if np.any(has_thunder):
-                        t_iso = has_thunder & (tstm_prb < cfg["tstm_scattered"])
-                        t_sct = has_thunder & (tstm_prb >= cfg["tstm_scattered"]) & (tstm_prb < cfg["tstm_numerous"])
-                        t_num = has_thunder & (tstm_prb >= cfg["tstm_numerous"]) & (tstm_prb < cfg["tstm_widespread"])
-                        t_wide = has_thunder & (tstm_prb >= cfg["tstm_widespread"])
-
-                        # Determine associated system intensity using matching QPF indices criteria
-                        inten_plus = (qpf_in >= cfg["qpf_heavy"])
-
-                        # Apply vectorizations across valid combinations
-                        for mask, cov in [(t_iso, "Iso"), (t_sct, "Sct"), (t_num, "Num"), (t_wide, "Wide")]:
-                            if np.any(mask):
-                                idx_norm = self.getIndex(f"{cov}:T:<NoInten>:<NoVis>:", keys)
-                                idx_plus = self.getIndex(f"{cov}:T:+:<NoVis>:", keys)
-                                updated_wx[mask & ~inten_plus] = idx_norm
-                                updated_wx[mask & inten_plus] = idx_plus
-
-                    # Execution Tier 2: Stratiform Precipitation Processing (Mask out Thunder points)
-                    stratiform_precip = has_precip & ~has_thunder
-                    if np.any(stratiform_precip):
-                        p_schc = stratiform_precip & (pop < cfg["pop_chance"])
-                        p_chc = stratiform_precip & (pop >= cfg["pop_chance"]) & (pop < cfg["pop_likely"])
-                        p_lkly = stratiform_precip & (pop >= cfg["pop_likely"]) & (pop < cfg["pop_definite"])
-                        p_def = stratiform_precip & (pop >= cfg["pop_definite"])
-
-                        # Intensity distribution arrays. Three qualifiers:
-                        # "-" (light, the default/baseline tier), "m"
-                        # (moderate), "+" (heavy) - confirmed correct;
-                        # "<NoInten>" (plain "R"/"S" with no suffix) was
-                        # tried here previously and was wrong for this tier.
-                        i_light = qpf_in < cfg["qpf_moderate"]
-                        i_mod = (qpf_in >= cfg["qpf_moderate"]) & (qpf_in < cfg["qpf_heavy"])
-                        i_plus = (qpf_in >= cfg["qpf_heavy"])
-
-                        # Vectorized verification loops mapping text qualifiers across matrix segments
-                        for p_mask, p_cov in [(p_schc, "SChc"), (p_chc, "Chc"), (p_lkly, "Lkly"), (p_def, "Def")]:
-                            for i_mask, i_int in [(i_light, "-"), (i_mod, "m"), (i_plus, "+")]:
-                                combined_mask = p_mask & i_mask
-                                if np.any(combined_mask):
-                                    # Rain Segment Assignment
-                                    r_mask = combined_mask & ~is_snow
-                                    if np.any(r_mask):
-                                        updated_wx[r_mask] = self.getIndex(f"{p_cov}:R:{i_int}:<NoVis>:", keys)
-
-                                    # Snow Segment Assignment
-                                    s_mask = combined_mask & is_snow
-                                    if np.any(s_mask):
-                                        updated_wx[s_mask] = self.getIndex(f"{p_cov}:S:{i_int}:<NoVis>:", keys)
-
-                    # Execution Tier 3: Fog. Unlike thunder/precip, fog is
-                    # allowed to coexist with whatever's already assigned at
-                    # a point (per your call - fog + rain should both show).
-                    # Points with no other weather yet get a plain single-
-                    # type fog string. Points that already have rain/snow/
-                    # thunder get the fog string appended as a second
-                    # simultaneous weather type using AWIPS's standard "^"
-                    # separator between simultaneous Wx types.
-                    #
-                    # ASSUMPTION FLAG: the "^" simultaneous-type separator is
-                    # the standard AWIPS GFE convention, but - like "Wide"
-                    # earlier in this file - it hasn't been independently
-                    # confirmed against your local weather-type table.
-                    # Confirm combined fog+precip actually renders as two
-                    # types (not garbled/rejected) the first time you test
-                    # this.
-                    if np.any(has_fog):
-                        fog_str = "Patchy:F:<NoInten>:<NoVis>:"
-                        fog_idx = self.getIndex(fog_str, keys)
-
-                        no_other_wx = updated_wx == no_idx
-                        fog_only_mask = has_fog & no_other_wx
-                        if np.any(fog_only_mask):
-                            updated_wx[fog_only_mask] = fog_idx
-
-                        fog_combo_mask = has_fog & ~no_other_wx
-                        if np.any(fog_combo_mask):
-                            # Vectorized: group by the small number of
-                            # UNIQUE existing weather-type indices actually
-                            # present under the fog mask, resolve each one's
-                            # combined string/index once via getIndex, then
-                            # assign to every matching point with a single
-                            # numpy mask - instead of one Python-level
-                            # getIndex call per grid point. On a domain with
-                            # a handful of distinct weather types this is a
-                            # handful of getIndex calls total, regardless of
-                            # how many thousands of points are foggy.
-                            unique_existing = np.unique(updated_wx[fog_combo_mask])
-                            for existing_idx in unique_existing:
-                                existing_idx = int(existing_idx)
-                                try:
-                                    existing_str = keys[existing_idx]
-                                except Exception:
-                                    existing_str = None
-                                if existing_str and "F:<NoInten>" not in existing_str:
-                                    combined_str = f"{existing_str}^{fog_str}"
-                                    combined_idx = self.getIndex(combined_str, keys)
-                                    updated_wx[(updated_wx == existing_idx) & fog_combo_mask] = combined_idx
-
-                    # Store the resulting grid vector maps inside baseline GFE data frame.
-                    # updated_wx is built as int16 during classification above
-                    # (headroom against index overflow while accumulating
-                    # combined fog+precip key strings), but GFE's Java side
-                    # requires int8/byte specifically for WEATHER grids -
-                    # handing it int16 throws a Java-side type mismatch.
-                    # Cast right at the write boundary, with a loud warning
-                    # if this period's key list actually grew past what
-                    # int8 can address (would silently wrap/corrupt
-                    # otherwise).
-                    if len(keys) > 127:
-                        self._log_warning(
-                            f"WARNING: Step {i+1}/{total_periods} ({grid_tr}): {len(keys)} distinct "
-                            f"weather-type keys this period exceeds int8's 127 - Wx grid indices will "
-                            f"wrap and corrupt. Reduce fog/precip/thunder combination count if this occurs."
-                        )
-                    self.createGrid("Fcst", "Wx", "WEATHER", (updated_wx.astype(np.int8), keys), grid_tr)
-                    periods_processed += 1
+                    # Where to write: one 6-h grid, unless existing Wx grids inside the period
+                    # must be kept (Enhance, or Build New with an edit area) - then each existing
+                    # grid is rebuilt over its own time, so nothing outside NBM's points is lost.
+                    targets = self._wx_targets(tr6, build_mode, edit_mask)
+                    wrote = 0
+                    for tr_w, base in targets:
+                        out = self._merge_wx(codes, local_keys, base, active, build_mode, shape)
+                        if out is None:
+                            self._log_warning(f"WARNING: Period {i + 1} ({tr_w}): more than 127 weather keys - "
+                                              f"indices would wrap. Grid skipped.")
+                            continue
+                        self.createGrid("Fcst", "Wx", "WEATHER", out, tr_w)
+                        wrote += 1
+                    if len(targets) > 1:
+                        self._log_diag(f"Period {i + 1}: kept {len(targets)} existing Wx grids inside the period.")
+                    if wrote:
+                        done += 1
 
                 except Exception:
-                    self._log_warning(f"Step {i+1}/{total_periods} ({grid_tr}): FAILED with exception:")
+                    self._log_warning(f"Period {i + 1} ({tr6}): FAILED with exception:")
                     self.log(traceback.format_exc())
                     continue
 
-            self.log(f"Process complete. Effectively analyzed and assigned ({periods_processed}/{total_periods}) text grid segments.")
+            self.log(f"Process complete: {done}/{len(periods)} 6-h Wx grids written.")
 
         except Exception:
             self._log_warning("execute() FAILED with an unhandled exception:")
@@ -916,32 +935,13 @@ class Procedure(SmartScript.SmartScript):
             self.statusBarMsg("NBM Oceanic Grid Builder failed - see generation log for the traceback.", "S")
 
         finally:
-            # Popup always shows if anything went wrong (self._had_issues,
-            # set by _log_warning - missing elements, skipped periods,
-            # reverted thresholds, exceptions, etc.) regardless of the
-            # Diagnostics checkbox, since that's a real problem worth
-            # surfacing, not optional detail. For a fully clean run, the
-            # popup only shows if Diagnostics is checked; otherwise a
-            # quick status bar message confirms completion without
-            # interrupting the forecaster every time the tool just works.
             if getattr(self, "_show_diagnostics", False) or getattr(self, "_had_issues", False):
                 self._show_results_popup()
             else:
                 self.statusBarMsg("NBM Oceanic Grid Builder complete.", "R")
 
     def _show_gui(self) -> Optional[Dict]:
-        """
-        Launch the parameter GUI.
-
-        GFE typically already owns a live Tk root by the time a Smart Tool
-        runs. Spinning up a second ``tk.Tk()`` (and a second ``mainloop()``)
-        risks contention with that root - the same hazard
-        ``_show_results_popup`` already guards against. Reuse the existing
-        root via a modal ``Toplevel`` when one is present, and only fall
-        back to creating a standalone ``Tk()`` root when running outside
-        GFE entirely (e.g. standalone testing).
-        """
-
+        """Launch the parameter GUI (modal Toplevel on GFE's root when there is one)."""
         result = [None]
 
         def callback(values):
@@ -961,4 +961,4 @@ class Procedure(SmartScript.SmartScript):
         return result[0]
 
 
-__all__ = ["Procedure"]
+__all__ = ["Procedure", "classify_period", "combine_thunder", "add_fog", "spread_thunder"]
