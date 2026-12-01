@@ -161,13 +161,14 @@
     return [y / r.length, x / r.length];
   }
   function distTo(a, l) { if (!a.rings.length) return 0; var m = middle(a); return dist(m[0], m[1], l.lat, l.lon); }
-  // the nearest low at the area's own time, by distance from the area's middle
-  function nearest(doc, a) {
+  // the nearest low at the area's own time, by distance from the area's middle (skip: lows
+  // the forecaster removed)
+  function nearest(doc, a, skip) {
     if (!a.rings.length) return null;
     var m = middle(a), y = m[0], x = m[1];
     var best = null;
     (doc.lows || []).forEach(function (l, k) {
-      if (l.hour !== a.hour) return;
+      if (l.hour !== a.hour || (skip && skip[k])) return;
       var d = dist(y, x, l.lat, l.lon);
       if (!best || d < best.nm) best = { k: k, nm: d };
     });

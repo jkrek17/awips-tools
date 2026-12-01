@@ -110,6 +110,12 @@
   .sx-low .sx-lh { font: 700 11.5px var(--mono); color: var(--text); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
   .sx-low .sx-lh small { font: 600 10.5px var(--font); color: var(--text-3); margin-left: auto; }
   .sx-low .sx-empty { font-size: 11px; color: var(--text-3); }
+  .sx-low .sx-lh .sx-x { margin-left: auto; border: 0; background: transparent; color: var(--text-3); cursor: pointer; font: 700 14px var(--font); padding: 0 2px; }
+  .sx-low .sx-lh small + .sx-x { margin-left: 4px; }
+  .sx-low .sx-lh .sx-x:hover { color: #f87171; }
+  .sx-gone { font-size: 11px; color: var(--text-3); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .sx-back { font: 600 10.5px var(--mono); padding: 2px 6px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: transparent; color: var(--text-2); cursor: pointer; }
+  .sx-back:hover { color: var(--accent); border-color: var(--accent); }
   .sx-out { margin-top: 10px; }
   .sx-out pre { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font: 12px/1.45 var(--mono); white-space: pre; overflow-x: auto; color: var(--text); }
   .sx-out .sx-bar { margin-top: 0; }
@@ -160,7 +166,7 @@
     <div class="hs-index" id="index" hidden></div>
     <pre class="hs-text" id="text"></pre>
     <div class="sx" id="sent" hidden>
-      <div class="sx-bar"><span id="sxHint">Drag a sentence onto a low, or click a sentence and then a low. Fog and spray stay as the draft has them.</span>
+      <div class="sx-bar"><span id="sxHint">Drag a sentence onto a low, or click a sentence and then a low; &times; on a low removes it. Fog and spray stay as the draft has them.</span>
         <button type="button" class="btn btn-ghost" id="sxDraft" title="Place every sentence where the draft put it">Fill as the draft</button>
         <button type="button" class="btn btn-ghost" id="sxClear" title="Take every sentence off its low">Clear</button></div>
       <div class="sx-cols">

@@ -138,6 +138,7 @@
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     (doc.lows || []).forEach(function (l) {
       if (l.hour !== hour) return;
+      if (tab === "sent" && removed[(doc.lows || []).indexOf(l)]) return;   // removed on the Sentences tab
       if (focus >= 0 && !paras[focus].lows[Math.round(l.lat) + "," + ((Math.round(l.lon) % 360) + 360) % 360]) return;
       ov.proj(lon(l.lon), l.lat).forEach(function (p) {
         ctx.font = "800 20px " + getComputedStyle(document.body).getPropertyValue("--font");
@@ -440,18 +441,31 @@
   // ---- Sentences tab: the draft's wind and seas areas as loose sentences, placed under a low
   // (drag, or click a sentence then a low); the product text is rebuilt from the placements by
   // sentences.js with the writer's rules. Placements are kept in this browser per run and grid.
-  var tab = "text", placed = {}, picked = -1, X = window.HSSentences;
+  // removed: lows the forecaster does not want ({lowIndex: 1}); their sentences go back to the pool
+  var tab = "text", placed = {}, removed = {}, picked = -1, X = window.HSSentences;
   function sentKey() { return "hs-sent:" + FILE + ":" + (doc ? doc.cycle : ""); }
-  function savePlaced() { try { localStorage.setItem(sentKey(), JSON.stringify(placed)); } catch (e) { /* this visit only */ } }
+  function savePlaced() {
+    try { localStorage.setItem(sentKey(), JSON.stringify(placed)); localStorage.setItem(sentKey() + ":removed", JSON.stringify(removed)); } catch (e) { /* this visit only */ }
+  }
   function loadPlaced() {
-    placed = {};
-    try { placed = JSON.parse(localStorage.getItem(sentKey()) || "{}") || {}; } catch (e) { placed = {}; }
+    placed = {}; removed = {};
+    try { placed = JSON.parse(localStorage.getItem(sentKey()) || "{}") || {}; removed = JSON.parse(localStorage.getItem(sentKey() + ":removed") || "{}") || {}; } catch (e) { placed = {}; removed = {}; }
+  }
+  function removeLow(k, off) {
+    if (off) {
+      removed[k] = 1;
+      Object.keys(placed).forEach(function (i) { if (placed[i] === k) delete placed[i]; });
+    } else delete removed[k];
+    picked = -1;
+    savePlaced();
+    renderSent();
+    labels();
   }
   function lvlOf(top) { return top >= 64 ? "HF" : top >= 48 ? "STORM" : top >= 34 ? "GALE" : ""; }
   // inBox: the low index the card sits under (or "alone"); a card far from its low says so
   // (650 nm: the writer's own reach, Rules.own_out_nm)
   function card(i, inBox) {
-    var a = doc.areas[i], lv = lvlOf(a.wind[1]), n = X.nearest(doc, a);
+    var a = doc.areas[i], lv = lvlOf(a.wind[1]), n = X.nearest(doc, a, removed);
     var near = n ? "nearest " + X.llTxt(doc.lows[n.k].lat, doc.lows[n.k].lon) + " " + (Math.round(n.nm / 10) * 10) + " nm" : "no low at this time";
     if (typeof inBox === "number") {
       var d = X.distTo(a, doc.lows[inBox]);
@@ -481,17 +495,23 @@
     // deepest low first
     (doc.lows || []).map(function (l, k) { return [l, k]; }).sort(function (x, y) { return x[0].mb - y[0].mb; }).forEach(function (x) {
       var l = x[0], k = x[1];
-      if (l.hour !== h) return;
+      if (l.hour !== h || removed[k]) return;
       var key = h + ":" + Math.round(l.lat) + "," + ((Math.round(l.lon) % 360) + 360) % 360;
       var mine = here.filter(function (i) { return placed[i] === k; }), top = 0;
       mine.forEach(function (i) { top = Math.max(top, doc.areas[i].wind[1]); });
       boxes.push('<div class="sx-low' + (picked >= 0 ? " can" : "") + '" data-k="' + k + '"><div class="sx-lh">' + esc(heads[key] || X.lowName(l)) +
-        (top >= 34 ? '<small>' + lvlOf(top) + " WARNING</small>" : "") + "</div>" +
+        (top >= 34 ? '<small>' + lvlOf(top) + " WARNING</small>" : "") +
+        '<button type="button" class="sx-x" data-rm="' + k + '" title="Remove this low (its sentences go back)" aria-label="Remove this low">&times;</button></div>' +
         (mine.map(function (i) { return card(i, k); }).join("") || '<div class="sx-empty">Drop a sentence here</div>') + "</div>");
     });
     var alone = here.filter(function (i) { return placed[i] === "alone" || (typeof placed[i] === "string" && placed[i][0] === "p"); });
     boxes.push('<div class="sx-low' + (picked >= 0 ? " can" : "") + '" data-k="alone"><div class="sx-lh">No low (an area on its own)</div>' +
       (alone.map(function (i) { return card(i, "alone"); }).join("") || '<div class="sx-empty">Drop a sentence here</div>') + "</div>");
+    // removed lows at this time, to bring back
+    var gone = (doc.lows || []).map(function (l, k) { return [l, k]; }).filter(function (x) { return x[0].hour === h && removed[x[1]]; });
+    if (gone.length) boxes.push('<div class="sx-gone">Removed: ' + gone.map(function (x) {
+      return '<button type="button" class="sx-back" data-back="' + x[1] + '" title="Bring this low back">' + X.llTxt(x[0].lat, x[0].lon) + " " + x[0].mb + " MB \u21a9</button>";
+    }).join(" ") + "</div>");
     $("sxLows").innerHTML = boxes.join("");
     // what is still loose at other times
     var left = {};
@@ -525,6 +545,12 @@
         if (i >= 0) place(i, where);
       });
     }
+    document.querySelectorAll("#sxLows [data-rm]").forEach(function (b) {
+      b.addEventListener("click", function (e) { e.stopPropagation(); removeLow(+b.dataset.rm, true); });
+    });
+    document.querySelectorAll("#sxLows [data-back]").forEach(function (b) {
+      b.addEventListener("click", function () { removeLow(+b.dataset.back, false); });
+    });
     document.querySelectorAll("#sxLows .sx-low").forEach(function (b) {
       var where = b.dataset.k === "alone" ? "alone" : +b.dataset.k;
       target(b, where);
@@ -600,7 +626,7 @@
     });
     $("tabs").hidden = compare;
     document.querySelectorAll("#tabs button").forEach(function (b) { b.addEventListener("click", function () { if (doc) setTab(b.dataset.t); }); });
-    $("sxDraft").addEventListener("click", function () { if (!doc) return; placed = X.draftPlacement(doc); picked = -1; savePlaced(); renderSent(); });
+    $("sxDraft").addEventListener("click", function () { if (!doc) return; placed = X.draftPlacement(doc); Object.keys(placed).forEach(function (i) { if (removed[placed[i]]) delete placed[i]; }); picked = -1; savePlaced(); renderSent(); });
     $("sxClear").addEventListener("click", function () { placed = {}; picked = -1; savePlaced(); renderSent(); });
     $("sxCopy").addEventListener("click", function () {
       var b = $("sxCopy");
