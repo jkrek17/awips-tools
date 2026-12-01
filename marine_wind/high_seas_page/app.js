@@ -140,7 +140,13 @@
       if (l.hour !== hour) return;
       if (tab === "sent" && removed[(doc.lows || []).indexOf(l)]) return;   // removed on the Sentences tab
       if (focus >= 0 && !paras[focus].lows[Math.round(l.lat) + "," + ((Math.round(l.lon) % 360) + 360) % 360]) return;
+      var hot = tab === "sent" && hotLow === (doc.lows || []).indexOf(l);
       ov.proj(lon(l.lon), l.lat).forEach(function (p) {
+        if (hot) {   // the low under the pointer on the Sentences tab: a bright ring round its L
+          ctx.beginPath(); ctx.arc(p.x, p.y + 4, 22, 0, 2 * Math.PI);
+          ctx.fillStyle = "rgba(250,204,21,0.25)"; ctx.fill();
+          ctx.lineWidth = 3; ctx.strokeStyle = "#facc15"; ctx.stroke();
+        }
         ctx.font = "800 20px " + getComputedStyle(document.body).getPropertyValue("--font");
         ctx.lineWidth = 3; ctx.strokeStyle = "rgba(7,13,25,0.9)"; ctx.strokeText("L", p.x, p.y);
         ctx.fillStyle = "#ef4444"; ctx.fillText("L", p.x, p.y);
@@ -527,8 +533,6 @@
       var i = +c.dataset.i;
       c.addEventListener("dragstart", function (e) { dragI = i; c.classList.add("drag"); try { e.dataTransfer.setData("text/plain", String(i)); e.dataTransfer.effectAllowed = "move"; } catch (err) { /* old browsers */ } });
       c.addEventListener("dragend", function () { c.classList.remove("drag"); });
-      c.addEventListener("mouseenter", function () { lightArea(i); });
-      c.addEventListener("mouseleave", function () { lightArea(-1); });
       c.addEventListener("click", function (e) {
         if (e.target.dataset.x !== undefined) { place(+e.target.dataset.x, null); return; }
         if (c.closest(".sx-low")) return;
@@ -560,7 +564,27 @@
   }
   // the sentence under the pointer, lit on the map
   function lightArea(i) {
-    ["area-focus", "area-focus-fill"].forEach(function (id) { if (map && map.getLayer(id)) map.setFilter(id, ["==", ["get", "i"], i]); });
+    var f = Array.isArray(i) ? ["in", ["get", "i"], ["literal", i]] : ["==", ["get", "i"], i];
+    ["area-focus", "area-focus-fill"].forEach(function (id) { if (map && map.getLayer(id)) map.setFilter(id, f); });
+  }
+  // what the pointer is over on the Sentences tab, lit on the map: a sentence lights its area
+  // and rings its low (the one it sits under, else the nearest); a low's box rings that low and
+  // lights the sentences placed under it
+  var hotLow = -1;
+  function hoverSent(e) {
+    var c = e.target.closest ? e.target.closest(".sx-card") : null, b = e.target.closest ? e.target.closest(".sx-low") : null;
+    var k = -1, areas = -1;
+    if (c) {
+      var i = +c.dataset.i;
+      areas = i;
+      if (typeof placed[i] === "number") k = placed[i];
+      else if (!b) { var n = X.nearest(doc, doc.areas[i], removed); k = n ? n.k : -1; }
+    } else if (b && b.dataset.k !== "alone") {
+      k = +b.dataset.k;
+      areas = doc.areas.map(function (a, j) { return j; }).filter(function (j) { return placed[j] === k; });
+    }
+    lightArea(areas);
+    if (k !== hotLow) { hotLow = k; labels(); }
   }
   function setTab(t) {
     tab = t;
@@ -628,6 +652,8 @@
     document.querySelectorAll("#tabs button").forEach(function (b) { b.addEventListener("click", function () { if (doc) setTab(b.dataset.t); }); });
     $("sxDraft").addEventListener("click", function () { if (!doc) return; placed = X.draftPlacement(doc); Object.keys(placed).forEach(function (i) { if (removed[placed[i]]) delete placed[i]; }); picked = -1; savePlaced(); renderSent(); });
     $("sxClear").addEventListener("click", function () { placed = {}; picked = -1; savePlaced(); renderSent(); });
+    $("sent").addEventListener("mouseover", function (e) { if (doc) hoverSent(e); });
+    $("sent").addEventListener("mouseleave", function () { lightArea(-1); if (hotLow >= 0) { hotLow = -1; labels(); } });
     $("sxCopy").addEventListener("click", function () {
       var b = $("sxCopy");
       copyText($("sxText").textContent, null);
