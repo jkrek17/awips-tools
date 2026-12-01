@@ -180,6 +180,7 @@
     if (map && map.getSource("issued")) map.getSource("issued").setData(issuedFeatures(h));
     if (map && map.getSource("hazards")) map.getSource("hazards").setData(hazFeatures(h));
     showWind(h);
+    if (tab === "sent") renderSent();
     var t = new Date(new Date(doc.synopsis).getTime() + h * 3600e3).toISOString();
     $("validTime").textContent = K.fmtValid(t);
     $("validRel").textContent = h ? "+" + h + " h from the synopsis" : "synopsis";
@@ -435,6 +436,119 @@
     }
   }
 
+
+  // ---- Sentences tab: the draft's wind and seas areas as loose sentences, placed under a low
+  // (drag, or click a sentence then a low); the product text is rebuilt from the placements by
+  // sentences.js with the writer's rules. Placements are kept in this browser per run and grid.
+  var tab = "text", placed = {}, picked = -1, X = window.HSSentences;
+  function sentKey() { return "hs-sent:" + FILE + ":" + (doc ? doc.cycle : ""); }
+  function savePlaced() { try { localStorage.setItem(sentKey(), JSON.stringify(placed)); } catch (e) { /* this visit only */ } }
+  function loadPlaced() {
+    placed = {};
+    try { placed = JSON.parse(localStorage.getItem(sentKey()) || "{}") || {}; } catch (e) { placed = {}; }
+  }
+  function lvlOf(top) { return top >= 64 ? "HF" : top >= 48 ? "STORM" : top >= 34 ? "GALE" : ""; }
+  // inBox: the low index the card sits under (or "alone"); a card far from its low says so
+  // (650 nm: the writer's own reach, Rules.own_out_nm)
+  function card(i, inBox) {
+    var a = doc.areas[i], lv = lvlOf(a.wind[1]), n = X.nearest(doc, a);
+    var near = n ? "nearest " + X.llTxt(doc.lows[n.k].lat, doc.lows[n.k].lon) + " " + (Math.round(n.nm / 10) * 10) + " nm" : "no low at this time";
+    if (typeof inBox === "number") {
+      var d = X.distTo(a, doc.lows[inBox]);
+      near = d > 650 ? '<span style="color:#f87171">' + (Math.round(d / 10) * 10) + " nm from this low</span>" : (Math.round(d / 10) * 10) + " nm from this low";
+    }
+    return '<div class="sx-card' + (picked === i ? " picked" : "") + '" draggable="true" data-i="' + i + '" style="--lvl:' + colour(a.wind[1]) + '">' +
+      '<div class="sx-m">' + (lv ? '<b class="hs-lvl" style="--lvl:' + colour(a.wind[1]) + '">' + lv + "</b>" : "") + "<span>" + near + "</span>" +
+      (inBox !== undefined && inBox !== false ? '<button type="button" class="sx-x" data-x="' + i + '" title="Back to the sentences" aria-label="Back to the sentences">&times;</button>' : "") + "</div>" +
+      '<div class="sx-t">' + esc(X.sentence(a)) + "</div></div>";
+  }
+  function place(i, where) {
+    if (i < 0) return;
+    if (where === null) delete placed[i]; else placed[i] = where;
+    picked = -1;
+    savePlaced();
+    renderSent();
+  }
+  function renderSent() {
+    if (!doc || tab !== "sent") return;
+    var h = hour, here = [];
+    doc.areas.forEach(function (a, i) { if (a.hour === h) here.push(i); });
+    var pool = here.filter(function (i) { return placed[i] === undefined; });
+    $("sxPoolH").textContent = "Sentences" + (pool.length ? " (" + pool.length + ")" : "");
+    $("sxPool").innerHTML = pool.map(function (i) { return card(i, false); }).join("") ||
+      '<p class="sx-empty" style="font-size:11.5px;color:var(--text-3)">' + (here.length ? "All placed at this time." : "No wind areas at this time.") + "</p>";
+    var heads = X.draftFacts(doc).heads, boxes = [];
+    // deepest low first
+    (doc.lows || []).map(function (l, k) { return [l, k]; }).sort(function (x, y) { return x[0].mb - y[0].mb; }).forEach(function (x) {
+      var l = x[0], k = x[1];
+      if (l.hour !== h) return;
+      var key = h + ":" + Math.round(l.lat) + "," + ((Math.round(l.lon) % 360) + 360) % 360;
+      var mine = here.filter(function (i) { return placed[i] === k; }), top = 0;
+      mine.forEach(function (i) { top = Math.max(top, doc.areas[i].wind[1]); });
+      boxes.push('<div class="sx-low' + (picked >= 0 ? " can" : "") + '" data-k="' + k + '"><div class="sx-lh">' + esc(heads[key] || X.lowName(l)) +
+        (top >= 34 ? '<small>' + lvlOf(top) + " WARNING</small>" : "") + "</div>" +
+        (mine.map(function (i) { return card(i, k); }).join("") || '<div class="sx-empty">Drop a sentence here</div>') + "</div>");
+    });
+    var alone = here.filter(function (i) { return placed[i] === "alone" || (typeof placed[i] === "string" && placed[i][0] === "p"); });
+    boxes.push('<div class="sx-low' + (picked >= 0 ? " can" : "") + '" data-k="alone"><div class="sx-lh">No low (an area on its own)</div>' +
+      (alone.map(function (i) { return card(i, "alone"); }).join("") || '<div class="sx-empty">Drop a sentence here</div>') + "</div>");
+    $("sxLows").innerHTML = boxes.join("");
+    // what is still loose at other times
+    var left = {};
+    doc.areas.forEach(function (a, i) { if (placed[i] === undefined) left[a.hour] = (left[a.hour] || 0) + 1; });
+    var lk = Object.keys(left).map(Number).sort(function (x, y) { return x - y; });
+    $("sxLeft").textContent = lk.length ? "Not placed yet: " + lk.map(function (x) { return (x ? x + " H" : "SYNOPSIS") + " " + left[x]; }).join(" \u00b7 ") : "Every sentence is placed.";
+    $("sxText").textContent = X.build(doc, placed);
+    wireSent();
+  }
+  function wireSent() {
+    var dragI = -1;
+    document.querySelectorAll("#sent .sx-card").forEach(function (c) {
+      var i = +c.dataset.i;
+      c.addEventListener("dragstart", function (e) { dragI = i; c.classList.add("drag"); try { e.dataTransfer.setData("text/plain", String(i)); e.dataTransfer.effectAllowed = "move"; } catch (err) { /* old browsers */ } });
+      c.addEventListener("dragend", function () { c.classList.remove("drag"); });
+      c.addEventListener("mouseenter", function () { lightArea(i); });
+      c.addEventListener("mouseleave", function () { lightArea(-1); });
+      c.addEventListener("click", function (e) {
+        if (e.target.dataset.x !== undefined) { place(+e.target.dataset.x, null); return; }
+        if (c.closest(".sx-low")) return;
+        picked = picked === i ? -1 : i;
+        renderSent();
+      });
+    });
+    function target(el, where) {
+      el.addEventListener("dragover", function (e) { e.preventDefault(); el.classList.add("over"); });
+      el.addEventListener("dragleave", function () { el.classList.remove("over"); });
+      el.addEventListener("drop", function (e) {
+        e.preventDefault(); el.classList.remove("over");
+        var i = dragI >= 0 ? dragI : +(e.dataTransfer.getData("text/plain") || -1);
+        if (i >= 0) place(i, where);
+      });
+    }
+    document.querySelectorAll("#sxLows .sx-low").forEach(function (b) {
+      var where = b.dataset.k === "alone" ? "alone" : +b.dataset.k;
+      target(b, where);
+      b.addEventListener("click", function (e) { if (picked >= 0 && !e.target.closest(".sx-x")) place(picked, where); });
+    });
+    target($("sxPool"), null);
+  }
+  // the sentence under the pointer, lit on the map
+  function lightArea(i) {
+    ["area-focus", "area-focus-fill"].forEach(function (id) { if (map && map.getLayer(id)) map.setFilter(id, ["==", ["get", "i"], i]); });
+  }
+  function setTab(t) {
+    tab = t;
+    document.querySelectorAll("#tabs button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.t === t)); });
+    var sent = t === "sent";
+    $("sent").hidden = !sent;
+    $("text").hidden = sent;
+    $("layouts").parentNode.hidden = sent;
+    document.querySelector(".hs-note").hidden = sent;   // room for the sentences
+    if (sent) { $("index").hidden = true; $("stormRow").hidden = true; if (focus >= 0) setFocus(-1); loadPlaced(); renderSent(); }
+    else render();
+    try { localStorage.setItem("hs-tab", t); } catch (e) { /* this visit only */ }
+  }
+
   function render() {
     $("runLine").textContent = compare ? "Issued vs draft from the " + K.fmtTime(doc.cycle) + " run"
       : "Draft from the " + K.fmtTime(doc.cycle) + " run";
@@ -457,6 +571,7 @@
     $("stormRow").hidden = !ownText;
     if (ownText) { stormChips(); if (focus >= paras.length) focus = -1; setFocus(focus); }
     else { focus = -1; drawTracks(); show(0); }
+    if (tab === "sent") { $("index").hidden = true; $("stormRow").hidden = true; }
   }
 
   function start() {
@@ -483,16 +598,26 @@
       $("hazBtn").setAttribute("aria-pressed", String(hazOn));
       if (doc) show(hour);
     });
+    $("tabs").hidden = compare;
+    document.querySelectorAll("#tabs button").forEach(function (b) { b.addEventListener("click", function () { if (doc) setTab(b.dataset.t); }); });
+    $("sxDraft").addEventListener("click", function () { if (!doc) return; placed = X.draftPlacement(doc); picked = -1; savePlaced(); renderSent(); });
+    $("sxClear").addEventListener("click", function () { placed = {}; picked = -1; savePlaced(); renderSent(); });
+    $("sxCopy").addEventListener("click", function () {
+      var b = $("sxCopy");
+      copyText($("sxText").textContent, null);
+      b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy text"; }, 1500);
+    });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && picked >= 0) { picked = -1; renderSent(); } });
     $("copyBtn").addEventListener("click", function () {
       if (!doc) return;
-      var t = compare && textTab === "draft" ? doc.draft_text : doc.text, b = $("copyBtn");
+      var t = tab === "sent" ? X.build(doc, placed) : compare && textTab === "draft" ? doc.draft_text : doc.text, b = $("copyBtn");
       copyText(t, null);
       b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy all"; }, 1500);
     });
     // the warning section alone: from ".WARNINGS." up to ".SYNOPSIS AND FORECAST." (or the end)
     $("copyWarn").addEventListener("click", function () {
       if (!doc) return;
-      var t = warningSection(compare && textTab === "draft" ? doc.draft_text : doc.text), b = $("copyWarn");
+      var t = warningSection(tab === "sent" ? X.build(doc, placed) : compare && textTab === "draft" ? doc.draft_text : doc.text), b = $("copyWarn");
       if (!t) { b.textContent = "No warnings"; setTimeout(function () { b.textContent = "Copy warnings"; }, 1500); return; }
       copyText(t, null);
       b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy warnings"; }, 1500);
@@ -580,7 +705,12 @@
         });
       });
     }
-    data.then(function (d) { doc = d; render(); }, function () {
+    data.then(function (d) {
+      doc = d; render();
+      var t0 = "text";
+      try { t0 = q.get("tab") || localStorage.getItem("hs-tab") || "text"; } catch (e) { /* default */ }
+      if (t0 === "sent" && !compare) setTab("sent");
+    }, function () {
       $("runLine").textContent = compare ? "No comparison yet" : "No draft published yet";
       $("text").textContent = "The draft is written after each marine wind data build. None is available right now.";
     });

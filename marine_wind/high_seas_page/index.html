@@ -82,10 +82,43 @@
   .hs-src a { font: 600 12px var(--font); padding: 4px 9px; border-radius: var(--radius-sm); border: 1px solid var(--border); color: var(--text-2); text-decoration: none; }
   .hs-src a[aria-current="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
   .hs-basins a[aria-current="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  /* Sentences tab: loose wind/seas sentences placed under a low by drag (or click, then click a low) */
+  .hs-tabs { display: flex; gap: 4px; padding: 0 16px 8px; }
+  .hs-tabs button { font: 600 12px var(--font); padding: 5px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: transparent; color: var(--text-2); cursor: pointer; }
+  .hs-tabs button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+  .sx { flex: 1; overflow: auto; border-top: 1px solid var(--border); padding: 10px 12px 16px; }
+  .sx[hidden] { display: none; }
+  .sx-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 11.5px; color: var(--text-3); }
+  .sx-bar .btn { font-size: 12px; }
+  .sx-bar span { margin-right: auto; }
+  .sx-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+  .sx h3 { font: 700 11px var(--font); letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); margin: 0 0 6px; }
+  .sx-pool { min-height: 60px; border-radius: var(--radius-sm); padding: 2px; }
+  .sx-pool.over { outline: 2px dashed var(--accent); }
+  .sx-card { border: 1px solid var(--border); border-left: 4px solid var(--lvl); border-radius: var(--radius-sm); padding: 5px 7px; margin-bottom: 6px;
+    background: rgba(255,255,255,0.03); cursor: grab; user-select: none; }
+  .sx-card:hover, .sx-card.on { border-color: var(--accent); border-left-color: var(--lvl); }
+  .sx-card.picked { outline: 2px solid var(--accent); }
+  .sx-card.drag { opacity: 0.4; }
+  .sx-card .sx-t { font: 11.5px/1.4 var(--mono); color: var(--text); }
+  .sx-card .sx-m { display: flex; gap: 6px; align-items: center; font: 600 10.5px var(--font); color: var(--text-3); margin-bottom: 3px; }
+  .sx-card .sx-m .hs-lvl { font-size: 10px; }
+  .sx-card .sx-x { margin-left: auto; border: 0; background: transparent; color: var(--text-3); cursor: pointer; font: 700 13px var(--font); padding: 0 2px; }
+  .sx-card .sx-x:hover { color: var(--accent); }
+  .sx-low { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px; margin-bottom: 8px; min-height: 44px; }
+  .sx-low.over, .sx-low.can { border-color: var(--accent); background: var(--accent-soft); }
+  .sx-low .sx-lh { font: 700 11.5px var(--mono); color: var(--text); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
+  .sx-low .sx-lh small { font: 600 10.5px var(--font); color: var(--text-3); margin-left: auto; }
+  .sx-low .sx-empty { font-size: 11px; color: var(--text-3); }
+  .sx-out { margin-top: 10px; }
+  .sx-out pre { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font: 12px/1.45 var(--mono); white-space: pre; overflow-x: auto; color: var(--text); }
+  .sx-out .sx-bar { margin-top: 0; }
+  @media (max-width: 560px) { .sx-cols { grid-template-columns: 1fr; } }
   @media (max-width: 760px) { .hs-card { top: auto; height: 48%; } .hs-text { font-size: 11px; } .brand p { display: none; } }
 </style>
 <script src="../globe-kit/lib/maplibre-gl.js" defer></script>
 <script src="../globe-kit/globe-kit.js" defer></script>
+<script src="sentences.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -112,6 +145,7 @@
       <a class="btn btn-ghost" id="cmpLink" href="?view=compare">Compare with issued</a>
       <a class="btn btn-ghost" id="plainLink" href="../marine-wind/data/hsf/pac.txt" target="_blank" rel="noopener">Plain text</a>
     </div>
+    <div class="hs-tabs" id="tabs" role="group" aria-label="What the panel shows"><button type="button" data-t="text" aria-pressed="true">Draft text</button><button type="button" data-t="sent" aria-pressed="false" title="The draft's wind and seas areas as loose sentences: place each under a low">Sentences</button></div>
     <div class="hs-src"><span>Wind grid</span><nav id="sources" aria-label="Wind grid the draft is written from"></nav></div>
     <div class="hs-src"><span>Layout</span><nav id="layouts" aria-label="How the text is laid out"></nav></div>
     <div class="hs-src" id="stormRow"><span>Show</span><nav id="storms" class="hs-storms" aria-label="Storm shown on the map"></nav></div>
@@ -125,6 +159,16 @@
     </div>
     <div class="hs-index" id="index" hidden></div>
     <pre class="hs-text" id="text"></pre>
+    <div class="sx" id="sent" hidden>
+      <div class="sx-bar"><span id="sxHint">Drag a sentence onto a low, or click a sentence and then a low. Fog and spray stay as the draft has them.</span>
+        <button type="button" class="btn btn-ghost" id="sxDraft" title="Place every sentence where the draft put it">Fill as the draft</button>
+        <button type="button" class="btn btn-ghost" id="sxClear" title="Take every sentence off its low">Clear</button></div>
+      <div class="sx-cols">
+        <div><h3 id="sxPoolH">Sentences</h3><div class="sx-pool" id="sxPool"></div></div>
+        <div><h3>Lows at this time</h3><div id="sxLows"></div></div>
+      </div>
+      <div class="sx-out"><div class="sx-bar"><span id="sxLeft"></span><button type="button" class="btn" id="sxCopy">Copy text</button></div><pre id="sxText"></pre></div>
+    </div>
   </section>
 </div>
 </body>
