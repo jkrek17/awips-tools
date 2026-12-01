@@ -106,6 +106,34 @@ active[0, :3] = True
 codes, keys = N.classify_period(pop, tstm, qpf, temp, cfg, active=active)
 check("outside edit area -> -1", codes[2, 2] == -1 and codes[0, 1] >= 0)
 
+print("rain type and snow masks")
+codes, keys = N.classify_period(pop, None, qpf, temp, cfg, shower_mask=np.array([[True] * 3 + [False] * 3] * 4))
+check("shower mask: showers on its side", key_at(codes, keys, 0, 1) == "Iso:RW:-:<NoVis>:", key_at(codes, keys, 0, 1))
+check("shower mask: steady on the other", key_at(codes, keys, 0, 4) == "Def:R:+:<NoVis>:", key_at(codes, keys, 0, 4))
+codes, keys = N.classify_period(pop, None, qpf, temp, cfg, shower_mask=False)
+check("plain False = steady everywhere", key_at(codes, keys, 0, 1) == "SChc:R:-:<NoVis>:")
+codes, keys = N.classify_period(pop, None, qpf, temp, cfg, snow_mask=np.ones(SHAPE, bool))
+check("snow mask overrides temperature", key_at(codes, keys, 0, 1) == "SChc:S:-:<NoVis>:")
+tw = N.wet_bulb_f(np.array([68.0]), np.array([49.0]))  # 20 C at ~50% RH -> Stull 13.7 C = 56.7 F
+check("wet-bulb 20 C / 50% RH ~ 56.7 F", abs(tw[0] - 56.7) < 1.0, tw)
+tw = N.wet_bulb_f(np.array([36.0]), np.array([20.0]))
+check("dry 36 F air wet-bulbs below 34 F (snow)", tw[0] <= 34.0, tw)
+tw = N.wet_bulb_f(np.array([40.0]), np.array([40.0]))
+check("saturated: wet-bulb = temperature", abs(tw[0] - 40.0) < 0.6, tw)
+
+print("despeck_codes")
+c = np.zeros((10, 10), int)
+c[2:4, 2:4] = 1          # 4-cell speck
+c[5:10, 5:10] = 2        # 25-cell patch
+c[0, 9] = -1             # outside edit area
+d = N.despeck_codes(c, 9)
+check("speck smaller than min folds into surroundings", (d[2:4, 2:4] == 0).all())
+check("patch at least min stays", (d[5:10, 5:10] == 2).all())
+check("outside edit area untouched", d[0, 9] == -1)
+check("0 = off", (N.despeck_codes(c, 0) == c).all())
+act = np.ones((10, 10), bool); act[2:4, 2:4] = False
+check("points outside active never change", (N.despeck_codes(c, 9, act)[2:4, 2:4] == 1).all())
+
 print("add_fog")
 codes, keys = N.classify_period(pop, None, qpf, temp, cfg)
 fog = np.zeros(SHAPE, bool)
@@ -120,7 +148,8 @@ P = gfe_fakes.TimeRange
 T0 = 6 * 3600
 calls = []
 grids = {"PoP6": np.full(SS.shape, 80.0), "QPF": np.full(SS.shape, 0.3), "Temperature": np.full(SS.shape, 60.0),
-         "TstmPrb3": np.zeros(SS.shape), "TstmPrb6": np.full(SS.shape, 33.0), "Visibility": np.full(SS.shape, 5.0)}
+         "TstmPrb3": np.zeros(SS.shape), "TstmPrb6": np.full(SS.shape, 33.0), "Visibility": np.full(SS.shape, 5.0),
+         "SST": np.full(SS.shape, 62.0), "Dewpoint": np.full(SS.shape, 55.0)}
 grids["Visibility"][0, 0] = 0.5
 
 
@@ -218,7 +247,7 @@ trb = P(gfe_fakes.AbsTime(T0 + 3 * 3600), gfe_fakes.AbsTime(T0 + 6 * 3600))
 SS.store[("Fcst", "Wx", "SFC")] = {"units": "", "grids": [(tra, (v1, k1)), (trb, (v2, k2))]}
 proc = FakeProc(None)
 proc.execute(None, P(gfe_fakes.AbsTime(T0), gfe_fakes.AbsTime(T0 + 6 * 3600)),
-             dict(var, build_mode="Enhance Existing"))
+             dict(var, build_mode="Enhance Existing", min_patch_cells=0))
 wx = [c for c in proc.created if c[1] == "Wx"]
 check("two Wx grids written, one per existing grid", len(wx) == 2, [c[4] for c in wx])
 if len(wx) == 2:
@@ -227,6 +256,36 @@ if len(wx) == 2:
     check("second half keeps its snow", kk2[g2[0, 1]] == "Lkly:S:-:<NoVis>:", kk2[g2[0, 1]])
     check("NBM rain added in both halves", kk1[g1[2, 2]].startswith("Def:R") and kk2[g2[2, 2]].startswith("Def:R"))
 del SS.store[("Fcst", "Wx", "SFC")]
+
+print("rain by air mass on a fake GFE")
+grids["PoP6"] = np.full(SS.shape, 80.0)
+grids["SST"] = np.full(SS.shape, 62.0)
+grids["SST"][:, : SS.shape[1] // 2] = 75.0   # west half: sea 15 F warmer than the 60 F air
+grids["Dewpoint"] = np.full(SS.shape, 55.0)
+proc = FakeProc(None)
+proc.execute(None, P(gfe_fakes.AbsTime(T0), gfe_fakes.AbsTime(T0 + 6 * 3600)), var)
+wx = [c for c in proc.created if c[1] == "Wx"]
+if wx:
+    g, keys = wx[0][3]
+    check("warm sea under the air -> showers", keys[g[5, 1]].startswith("Wide:RW:"), keys[g[5, 1]])
+    check("small sea-air difference -> steady rain", keys[g[5, -2]].startswith("Def:R:"), keys[g[5, -2]])
+grids["SST"] = np.full(SS.shape, 300.0)   # Kelvin: 80 F, 20 F above the air
+proc = FakeProc(None)
+proc.execute(None, P(gfe_fakes.AbsTime(T0), gfe_fakes.AbsTime(T0 + 6 * 3600)), var)
+g, keys = [c for c in proc.created if c[1] == "Wx"][0][3]
+check("SST in Kelvin is converted", keys[g[5, 5]].startswith("Wide:RW:"), keys[g[5, 5]])
+grids.pop("SST")
+grids.pop("Dewpoint")
+proc = FakeProc(None)
+proc.execute(None, P(gfe_fakes.AbsTime(T0), gfe_fakes.AbsTime(T0 + 6 * 3600)), var)
+g, keys = [c for c in proc.created if c[1] == "Wx"][0][3]
+check("no SST -> steady rain", keys[g[5, 5]].startswith("Def:R:"), keys[g[5, 5]])
+check("no SST -> one warning naming SST", sum("SST" in m for m in proc.output_log) == 1)
+check("no dewpoint -> one warning naming it", sum("Dewpoint" in m for m in proc.output_log) == 1)
+proc = FakeProc(None)
+proc.execute(None, P(gfe_fakes.AbsTime(T0), gfe_fakes.AbsTime(T0 + 6 * 3600)), dict(var, convective_rain=True))
+g, keys = [c for c in proc.created if c[1] == "Wx"][0][3]
+check("old convective_rain switch still means showers everywhere", keys[g[5, 5]].startswith("Wide:RW:"), keys[g[5, 5]])
 
 print()
 print("FAILED: %d" % len(FAILURES) if FAILURES else "all passed")
