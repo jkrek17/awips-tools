@@ -33,7 +33,8 @@ rules (strongest first, ELSEWHERE / ALSO, warning = top of the range, motion fro
 the draft's own low wording and HIGHEST NEAR, lines of 66). Fog and freezing spray are left
 as the draft wrote them. "Fill as the draft" places everything where the draft put it, which
 gives the draft's text back (`high_seas_page/tests/test_sentences.js`). Placements are kept
-in the browser per run and wind grid.
+in the browser per run and wind grid. The x on a low removes it (its sentences go back to
+the pool, its L leaves the map on that tab); "Removed:" brings it back.
 
 ## Rules (Jason, Oct 2026)
 - Describe an area as a lat/lon box first, then quadrants or semicircles round the low
