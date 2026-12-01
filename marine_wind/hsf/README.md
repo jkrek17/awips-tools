@@ -24,6 +24,17 @@ the forecast the desk issued for their synopsis (`compare-pac.json`): warned are
 storm and hurricane force for each, issued, draft and both. The page shows it under
 "Compare with issued".
 
+## Sentences tab on the page (Jason, 1 Dec 2026)
+`/high-seas/` has a second tab, Sentences: every wind and seas area of the draft as a loose
+sentence ("FROM ... WINDS 40 TO 55 KT. SEAS 6.5 TO 11 M."), one forecast time at a time, which
+the forecaster drags onto a low (or clicks, then clicks a low), or into "No low". The text
+under it is rebuilt from those placements by `high_seas_page/sentences.js` with this writer's
+rules (strongest first, ELSEWHERE / ALSO, warning = top of the range, motion from the track,
+the draft's own low wording and HIGHEST NEAR, lines of 66). Fog and freezing spray are left
+as the draft wrote them. "Fill as the draft" places everything where the draft put it, which
+gives the draft's text back (`high_seas_page/tests/test_sentences.js`). Placements are kept
+in the browser per run and wind grid.
+
 ## Rules (Jason, Oct 2026)
 - Describe an area as a lat/lon box first, then quadrants or semicircles round the low
   (radii in 60 nm steps), then "within X nm of a line". A non-box form must describe the
