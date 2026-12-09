@@ -30,7 +30,7 @@ sentence ("FROM ... WINDS 40 TO 55 KT. SEAS 6.5 TO 11 M."), one forecast time at
 the forecaster drags onto a low (or clicks, then clicks a low), or into "No low". The text
 under it is rebuilt from those placements by `high_seas_page/sentences.js` with this writer's
 rules (strongest first, ELSEWHERE / ALSO, warning = top of the range, motion from the track,
-the draft's own low wording and HIGHEST NEAR, lines of 66). Fog and freezing spray are left
+the draft's own low wording and HIGHEST NEAR, lines of 64). Fog and freezing spray are left
 as the draft wrote them. "Fill as the draft" places everything where the draft put it, which
 gives the draft's text back (`high_seas_page/tests/test_sentences.js`). Placements are kept
 in the browser per run and wind grid. The x on a low removes it (its sentences go back to
