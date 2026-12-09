@@ -1,10 +1,10 @@
 /* High Seas Draft, Sentences tab: the draft's wind and seas areas as loose sentences, which the
    forecaster places under a low (or on their own); this file turns the placements into product
    text with the writer's rules (marine_wind/hsf/writer.py: time_text, motion, warning = top of
-   the wind range, lines of 66). Pure functions, browser (window.HSSentences) and node. ES2020. */
+   the wind range, lines of 64). Pure functions, browser (window.HSSentences) and node. ES2020. */
 (function (root) {
   "use strict";
-  var WIDTH = 66;
+  var WIDTH = 64;   // the OPC send page re-breaks longer lines
   var R_NM = 3440.065;
   var DIR8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
@@ -33,7 +33,7 @@
     return "MOVING " + DIR8[Math.floor((bearing(a.lat, a.lon, b.lat, b.lon) + 22.5) / 45) % 8] + " " + (5 * Math.round(kt / 5) || 5) + " KT";
   }
   function num(v) { return String(+(+v).toFixed(1)); }
-  // greedy fill to 66 characters, as the draft and the AWIPS editor do
+  // greedy fill to 64 characters, as the draft and the send page do
   function wrap(text, width) {
     width = width || WIDTH;
     var out = [], line = "";

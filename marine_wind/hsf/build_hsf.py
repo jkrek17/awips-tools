@@ -237,8 +237,13 @@ def draft(fields, lats, lons, basin="pac", rules=None, haz=None):
     return warn, syn, areas, lows, tracks, hazards
 
 
+# The OPC send page (intranet forecast editor) breaks any line over 64 characters again on submit
+# and keeps the old breaks, leaving stub lines (Jason, 2026-12-09), so the product is 64 wide.
+SEND_WIDTH = 64
+
+
 def product(syn_time, warn, syn):
-    wrap = lambda t: "\n".join(textwrap.fill(p, 66, break_on_hyphens=False) for p in t.split("\n"))
+    wrap = lambda t: "\n".join(textwrap.fill(p, SEND_WIDTH, break_on_hyphens=False) for p in t.split("\n"))
     head = "\n".join("%s VALID %s." % (lab, (syn_time + dt.timedelta(hours=h)).strftime("%H00 UTC %b %d").upper())
                      for lab, h in (("SYNOPSIS", 0), ("24 HOUR FORECAST", 24), ("48 HOUR FORECAST", 48)))
     return "%s\n\n.WARNINGS.\n\n%s\n\n.SYNOPSIS AND FORECAST.\n\n%s\n" % (head, wrap(warn) or "NONE.", wrap(syn) or "NONE.")

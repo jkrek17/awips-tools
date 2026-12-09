@@ -33,24 +33,24 @@ ok("storm sentence under a low: storm warning, motion, gale tier becomes ELSEWHE
   const k = d.lows.findIndex((l) => l.hour === 0 && l.mb === 956);
   const t = X.build(d, { 0: k, 1: k });
   assert.ok(t.includes("...STORM WARNING...\n.LOW 56N178E 956 MB MOVING NE 55 KT. FROM 51N TO 55N"));
-  assert.ok(/ELSEWHERE FROM 40N\s+TO 56N/.test(t));
+  assert.ok(/ELSEWHERE\s+FROM\s+40N\s+TO\s+56N/.test(t));
 });
 ok("a gale moved to another low takes the gale to that low's paragraph", () => {
   const d = fx("pac-2026120106.json");
   const k = d.lows.findIndex((l) => l.hour === 0 && l.mb === 979);   // 56N158W
   const t = X.build(d, { 1: k });
-  assert.ok(/\.\.\.GALE WARNING\.\.\.\n\.COMPLEX LOW WITH MAIN CENTER 56N158W 979 MB MOVING N 20 KT. FROM\n40N TO 56N BETWEEN 170W AND 172E WINDS 25 TO 40 KT\./.test(t), t);
+  assert.ok(/\.\.\.GALE WARNING\.\.\.\n\.COMPLEX LOW WITH MAIN CENTER 56N158W 979 MB MOVING N 20 KT\.\s+FROM\s+40N\s+TO\s+56N BETWEEN 170W AND 172E WINDS 25 TO 40 KT\./.test(t), t);
 });
 ok("on its own: its own paragraph with the time head", () => {
   const d = fx("pac-2026120106.json");
   const i = d.areas.findIndex((a) => a.hour === 24 && a.wind[1] === 55);
   const t = X.build(d, { [i]: "alone" });
-  assert.ok(t.includes("...STORM WARNING...\n.24 HOUR FORECAST FROM 40N TO 47N BETWEEN 170W AND 180W WINDS"), t);
+  assert.ok(t.replace(/(\S) *\n(?!\.|\n)/g, "$1 ").includes("...STORM WARNING...\n.24 HOUR FORECAST FROM 40N TO 47N BETWEEN 170W AND 180W WINDS"), t);   // lines unwrapped
 });
-ok("lines wrap at 66", () => {
+ok("lines wrap at 64", () => {
   const d = fx("atl-2026120106.json"), t = X.build(d, X.draftPlacement(d));
-  assert.ok(t.split("\n").every((l) => l.length <= 66));
-  assert.strictEqual(X.wrap("A ".repeat(40)).split("\n")[0].length, 65);
+  assert.ok(t.split("\n").every((l) => l.length <= 64));
+  assert.strictEqual(X.wrap("A ".repeat(40)).split("\n")[0].length, 63);   // 32 "A" fit in 64
 });
 ok("lonTxt", () => {
   assert.strictEqual(X.lonTxt(179.8), "180W");
