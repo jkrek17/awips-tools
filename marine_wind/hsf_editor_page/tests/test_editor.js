@@ -121,9 +121,9 @@ test("radial pieces, EXCEPT, Greenland and Bering wording", function () {
   assert(cut < whole * 0.97, "EXCEPT took nothing away");
 });
 
-test("send text: 66 characters, boxes without headers", function () {
+test("send text: 64 characters, boxes without headers", function () {
   var s = C.sendText(pac.replace(/\n(?!\n|\.)/g, " "));   // a reflowed paste
-  s.split("\n").forEach(function (l) { assert(l.length <= 66, l); });
+  s.split("\n").forEach(function (l) { assert(l.length <= 64, l); });
   var w = C.section(s, ".WARNINGS."), y = C.section(s, ".SYNOPSIS AND FORECAST.");
   assert(/^\.\.\.HURRICANE FORCE WIND WARNING\.\.\./.test(w));
   assert(w.indexOf(".SYNOPSIS AND FORECAST.") < 0 && y.indexOf(".WARNINGS.") < 0);
@@ -170,6 +170,17 @@ test("Letter O typed for a zero: flagged, and the area still mapped as meant", f
   is.forEach(function (i) { assert.strictEqual(t.slice(i.at, i.end), i.word); assert.strictEqual(i.sev, "error"); });
   // words with an O and no digit are left alone
   assert(!C.check(t.replace("GALE", "GALE"), r).some(function (i) { return /Letter O/.test(i.msg) && /^[A-Z]+$/.test(i.word); }));
+});
+
+test("send page rewrap at 64 leaves the copy untouched (no stub lines)", function () {
+  // the OPC send page breaks any line over 64 characters again and keeps the old breaks,
+  // so a 66-character line came back as "...BETWEEN" / "177W" / "AND 180W ..." (Jason, 2026-12-09)
+  var t = "SYNOPSIS VALID 1200 UTC DEC 09.\n\n.WARNINGS.\n\n...STORM WARNING...\n" +
+    ".24 HOUR FORECAST LOW 53N180W 957 MB. FROM 51N TO 53N BETWEEN 177W AND 180W WINDS 50 TO 65 KT. " +
+    "SEAS 10 TO 12 M. ELSEWHERE FROM 48N TO 57N BETWEEN 171W AND 176E WINDS 40 TO 55 KT. SEAS 3 TO 11.5 M.\n";
+  var w = C.section(C.sendText(t), ".WARNINGS.");
+  function sendPage(x) { return x.split("\n").map(function (l) { return l.length > 64 ? "BROKEN" : l; }).join("\n"); }
+  assert.strictEqual(sendPage(w), w);
 });
 
 console.log(n + " tests passed");

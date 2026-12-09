@@ -28,10 +28,10 @@ model-written draft on `/high-seas/` and never reads it.
 - **How to:** a short guide to the page behind the header button.
 - **New version:** the page checks every 10 minutes (and when the tab comes back) whether a newer copy
   is published and offers a reload; the draft is kept.
-- **Copy:** Warnings box, Synopsis box (no header lines) and all, rejoined and wrapped at 66
-  characters as the Apps Script's "Show Text to Send" does.
-- **Wrap as you type:** the paragraph being edited rewraps at 66 characters (the send width) on every
-  edit, and a paste or drop rewraps every forecast paragraph; a faint rule marks column 66; header and
+- **Copy:** Warnings box, Synopsis box (no header lines) and all, rejoined and wrapped at 64
+  characters, the width the OPC send page keeps (it breaks longer lines again, leaving stub lines).
+- **Wrap as you type:** the paragraph being edited rewraps at 64 characters (the send width) on every
+  edit, and a paste or drop rewraps every forecast paragraph; a faint rule marks column 64; header and
   valid-time lines are left alone.
 - **Draft:** kept in the browser (localStorage), one per basin.
 
