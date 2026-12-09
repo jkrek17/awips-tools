@@ -36,8 +36,8 @@
   .bar .info { margin-left: auto; color: var(--muted); font-size: 12px; }
   #editor { flex: 1; min-height: 240px; width: 100%; border: 0; resize: none; padding: 10px 12px; outline: none;
     font: 13px/1.45 "Courier New", Courier, monospace; color: #000; background: var(--paper); white-space: pre; overflow: auto; border-radius: 0 0 8px 8px;
-    /* a faint rule at column 66, the send width */
-    background-image: linear-gradient(to right, transparent calc(12px + 66ch), #ecdcdc calc(12px + 66ch), #ecdcdc calc(12px + 66ch + 1px), transparent calc(12px + 66ch + 1px));
+    /* a faint rule at column 64, the send width */
+    background-image: linear-gradient(to right, transparent calc(12px + 64ch), #ecdcdc calc(12px + 64ch), #ecdcdc calc(12px + 64ch + 1px), transparent calc(12px + 64ch + 1px));
     background-attachment: local; }
   #editor::selection { background: #f2d4a6; }
   .issues { flex: 0 0 auto; max-height: 34%; overflow: auto; }
@@ -161,7 +161,7 @@
   </ul>
   <h3>Sending</h3>
   <ul>
-    <li><b>Copy Warnings box</b> and <b>Copy Synopsis box</b> give the text for the forecast editor's two boxes, wrapped at 66 characters, without the section headers. <b>Copy all</b> gives the whole product as sent.</li>
+    <li><b>Copy Warnings box</b> and <b>Copy Synopsis box</b> give the text for the forecast editor's two boxes, wrapped at 64 characters (the send page width), without the section headers. <b>Copy all</b> gives the whole product as sent.</li>
   </ul>
   <div class="row"><button class="btn" id="howtoClose">Close</button></div>
 </dialog>

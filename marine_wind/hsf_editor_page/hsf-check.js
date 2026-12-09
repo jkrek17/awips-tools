@@ -9,7 +9,7 @@
 
    HsfCheck.check(text, readResult) -> [{ sev: "error"|"warning"|"info", group, msg, word, at, end }]
      at/end: character offsets in `text` to select when the issue is clicked
-   HsfCheck.sendText(text) -> the product as sent: paragraphs rejoined and wrapped at 66
+   HsfCheck.sendText(text) -> the product as sent: paragraphs rejoined and wrapped at 64 (the send page rewraps longer lines)
    HsfCheck.section(sendText, ".WARNINGS.") -> the text of one editor box (no header line)
    Plain ES5; loads in the browser (window.HsfCheck) and in node (require). */
 (function (root, factory) {
@@ -18,7 +18,7 @@
 })(this, function () {
   "use strict";
 
-  var SEND_WIDTH = 66;
+  var SEND_WIDTH = 64;   // the OPC send page (qc_send_text) breaks lines over 64 again, leaving stub lines
 
   // Jason's dictionary (auto-approved >= 500x across 16,735 OPC blocks) with NONE, COLD, WARM, WHILE
   var APPROVED = {};

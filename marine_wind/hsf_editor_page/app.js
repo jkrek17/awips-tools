@@ -1,6 +1,6 @@
 /* High Seas Editor: write the HSF in the text box; the map redraws the areas the text describes
    (hsf-read.js), the checks run as you type (hsf-check.js), and the copy buttons give the forecast
-   editor's Warnings and Synopsis boxes at 66 characters. It starts from the last issued product
+   editor's Warnings and Synopsis boxes at 64 characters. It starts from the last issued product
    (IEM text archive, which the browser may read) with the valid times moved on 6 hours. It never
    uses the model-written draft on /high-seas/. Plain ES2017. */
 (function () {
@@ -139,7 +139,7 @@
   // The paragraph the cursor is in ("." paragraph, up to a blank line or the next ".") is rewrapped at
   // the send width on every edit, as the product will be sent. Header lines, the valid-time lines and
   // the section names are left alone. The cursor keeps its place among the words.
-  var W = (window.HsfCheck && HsfCheck.SEND_WIDTH) || 66, reflowing = false;
+  var W = (window.HsfCheck && HsfCheck.SEND_WIDTH) || 64, reflowing = false;
   function wrapWords(words) {
     var out = [], cur = "";
     words.forEach(function (w) {
@@ -447,7 +447,7 @@
   // ---------------------------------------------------------------- copy
   // Copies carry two forms. text/plain is the product as sent, for AWIPS and plain editors.
   // text/html is one paragraph per line with no spacing between them, in Courier New 9 pt, so
-  // Google Docs and Word keep each 66-character line as it is: no wrap, no blank gaps.
+  // Google Docs and Word keep each 64-character line as it is: no wrap, no blank gaps.
   function productHTML(t) {
     var lines = t.replace(/\n$/, "").split("\n");
     return '<meta charset="utf-8"><div style="font-family:\'Courier New\',Courier,monospace;font-size:9pt">' + lines.map(function (l) {
