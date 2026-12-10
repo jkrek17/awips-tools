@@ -4,12 +4,15 @@
 # Pacific under latest/npac/, and first-guess High Seas Forecast texts drafted
 # from each box under latest/hsf/ (pac.*, atl.*).
 # Every model run (00, 06, 12 and 18 UTC): the job checks every hour at :30,
-# and once a cycle's ECMWF ensemble +120 h is on the AWS open-data mirror
-# (about 7-8 h after the cycle), the newest cycle with GFS, GEFS, ECMWF IFS,
+# and once a cycle's ECMWF ensemble last lead is on the AWS open-data mirror
+# (00/12Z about 07:43/19:43Z, 06/18Z about 13:08/01:07Z), the newest cycle with GFS, GEFS, ECMWF IFS,
 # AIFS and ENS all complete is built into a manifest and one small binary per
 # lead time, and published as the single commit of the orphan branch
 # marine-wind-live under latest/. If that cycle is already published, the run
-# stops after the check (under a minute). Checking hourly rather than at four
+# stops after the check (under a minute), unless a newer cycle has GFS, IFS and
+# AIFS posted and only lacks its ENS: then it waits for the ENS (up to 30 min)
+# instead of stopping, so the 00/12Z drafts are out about 08:05/20:05Z, not
+# an hour later (Jason, 12-10: draft ready by 02:30/08:30/14:30/20:30Z). Checking hourly rather than at four
 # fixed times means a run GitHub's scheduler skips or starts late costs an
 # hour, not six. Publish public site copies it to /marine-wind/data/ (and
 # skips the runs that published nothing).
@@ -63,11 +66,13 @@ jobs:
           CYCLE: ${{ github.event.inputs.cycle }}
         run: |
           if [ -n "$CYCLE" ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          newest=$(MARINE_DOMAIN=glob python3 -c 'import build; print(build.newest_cycle())' || true)
           published=""
           if git fetch -q --depth 1 origin marine-wind-live 2>/dev/null; then
             published=$(git show FETCH_HEAD:latest/global/manifest.json | python3 -c 'import json,sys; c=json.load(sys.stdin)["cycle"]; print(c[0:4]+c[5:7]+c[8:10]+c[11:13])' || true)
           fi
+          # When a newer cycle only lacks its ECMWF ensemble (it lands 6-10 min after the IFS),
+          # wait for it here instead of stopping until the next hourly check.
+          newest=$(MARINE_DOMAIN=glob python3 -c 'import build, sys; print(build.wait_for_new_cycle(sys.argv[1], timeout=1800))' "$published" || true)
           echo "newest complete $newest, published ${published:-none}"
           if [ -z "$newest" ] || [ "$newest" = "$published" ]; then echo "build=false" >> "$GITHUB_OUTPUT"; else echo "build=true" >> "$GITHUB_OUTPUT"; fi
 
