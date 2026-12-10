@@ -57,7 +57,10 @@ marine_wind/
 `.github/workflows/marine_wind.yml` checks every hour (at :30) and runs
 `build.py --domain glob` for every 00, 06, 12 and 18 UTC cycle once its models and
 the ECMWF ensemble reach the last lead on AWS (+168 h for 00/12 UTC, +144 h for
-06/18 UTC, where the ECMWF IFS and ENS stop; about 7-8 h after the cycle); a cycle
+06/18 UTC, where the ECMWF IFS and ENS stop; about 7-8 h after the cycle). When a
+check finds a newer cycle that only lacks its ENS (it lands 6-10 min after the IFS,
+00/12 UTC about 07:43/19:43 UTC), it waits for it (up to 30 min) rather than stopping
+until the next hour, so the 12 UTC draft is out about 20:05 UTC. A cycle
 already published is not rebuilt, and "Publish public site" skips the runs that
 published nothing. One global build
 replaces the two basin builds: the pipeline always downloaded each model's whole

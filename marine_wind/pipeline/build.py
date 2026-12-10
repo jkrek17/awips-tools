@@ -392,19 +392,63 @@ def lift_mask(shape):
     return np.full(shape, True)
 
 
-def newest_cycle(now=None):
-    """Newest 00/06/12/18Z cycle whose last lead (LAST_STEP) is on AWS for all three models and the ENS."""
+def _last_urls(ymd, hh):
+    """The last-lead files of a cycle: (GFS, IFS, AIFS), then the ENS, which lands last."""
+    last = LAST_STEP[hh]
+    return ([fetch.gfs_url(ymd, hh, last) + ".idx", fetch.ec_url("ifs", ymd, hh, last),
+             fetch.ec_url("aifs-single", ymd, hh, last)], fetch.ec_url("ifs", ymd, hh, last, "enfo", "ef"))
+
+
+def _recent(now):
     now = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     t = now.replace(minute=0, second=0, microsecond=0, hour=now.hour // 6 * 6)
-    for _ in range(12):
-        ymd, hh = t.strftime("%Y%m%d"), t.strftime("%H")
-        last = LAST_STEP[hh]
-        urls = [fetch.gfs_url(ymd, hh, last) + ".idx", fetch.ec_url("ifs", ymd, hh, last),
-                fetch.ec_url("aifs-single", ymd, hh, last), fetch.ec_url("ifs", ymd, hh, last, "enfo", "ef")]
-        if all(fetch.exists(u) for u in urls):
-            return ymd + hh
-        t -= dt.timedelta(hours=6)
+    return [t - dt.timedelta(hours=6 * i) for i in range(12)]
+
+
+def newest_cycle(now=None, exists=None):
+    """Newest 00/06/12/18Z cycle whose last lead (LAST_STEP) is on AWS for all three models and the ENS."""
+    exists = exists or fetch.exists
+    for t in _recent(now):
+        models, ens = _last_urls(t.strftime("%Y%m%d"), t.strftime("%H"))
+        if all(exists(u) for u in models + [ens]):
+            return t.strftime("%Y%m%d%H")
     raise RuntimeError("no complete cycle in the last three days")
+
+
+def ens_pending(published, now=None, exists=None):
+    """A cycle newer than `published` ('YYYYMMDDHH') whose GFS, IFS and AIFS are all posted but
+    whose ENS is not yet, else None. The ENS lands 6-10 min after the IFS (00/12Z at about
+    07:43/19:43Z), so a check that finds this should wait for it rather than give up for an hour."""
+    exists = exists or fetch.exists
+    for t in _recent(now):
+        c = t.strftime("%Y%m%d%H")
+        if published and c <= published:
+            return None
+        models, ens = _last_urls(t.strftime("%Y%m%d"), t.strftime("%H"))
+        if all(exists(u) for u in models) and not exists(ens):
+            return c
+    return None
+
+
+def wait_for_new_cycle(published, timeout=1800, every=60, now=None, exists=None, sleep=None, clock=None):
+    """Newest complete cycle; if it is still `published` but a newer cycle only lacks its ENS,
+    re-check every `every` s for up to `timeout` s. Returns the newest complete cycle found."""
+    import time
+    sleep, clock = sleep or time.sleep, clock or time.time
+    newest = newest_cycle(now, exists)
+    if newest != published:
+        return newest
+    pending = ens_pending(published, now, exists)
+    if not pending:
+        return newest
+    end = clock() + timeout
+    print("cycle %s has GFS, IFS and AIFS; waiting up to %d min for its ENS" % (pending, timeout // 60), file=sys.stderr)
+    while clock() < end:
+        sleep(every)
+        newest = newest_cycle(now, exists)
+        if newest != published:
+            return newest
+    return newest
 
 
 def write_global(out, step, packed):
