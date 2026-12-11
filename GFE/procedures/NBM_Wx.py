@@ -2,12 +2,18 @@
 Marine Weather Grid Builder - NBM Oceanic Specification (NBM_Wx).
 
 Builds 6-hour forecast Wx grids from NBM Oceanic guidance:
-  - stratiform rain/snow coverage from PoP6, intensity from 6-h QPF;
+  - rain/snow coverage from PoP6, intensity from 6-h QPF; by default written as
+    showers (RW, Iso..Wide) where the sea is 9 F or more warmer than the air
+    (NBM SST minus 2 m temperature) and as steady rain (R, SChc..Def) elsewhere;
+    snow where the 2 m wet-bulb (from temperature and dewpoint) is 34 F or lower;
+    each falls back, with a warning, when SST or dewpoint is missing;
   - thunderstorm coverage from a 6-h thunder chance (NBM's own TstmPrb6, or the
     two TstmPrb3 halves of the period combined), with rain showers alongside;
   - visibility copied into Fcst Visibility (3-hourly, as NBM posts it) and
     patchy fog in the Wx grid where the period's lowest visibility is below a
-    threshold.
+    threshold;
+  - patches of one weather value smaller than 25 grid cells folded into their
+    surroundings (checked on the lightning windows: no loss of thunder catch).
 
 The thunder thresholds are tuned against GOES GLM lightning (marine-research
 study 2026-11-29 "NBM thunder coverage": 91 six-hour windows Dec 2025 - Nov 2026,
@@ -70,7 +76,30 @@ DEFAULT_TSTM_SOURCE = TSTM_EITHER3
 # Desk switches (Jason 2026-11-29: only showers-with-thunder on by default).
 DEFAULT_T_WITH_RW = True        # thunder points read "showers and thunderstorms"
 DEFAULT_THUNDER_PLUS = False    # heavy "+" on T from QPF (old behaviour; "+T" reads as severe)
-DEFAULT_CONVECTIVE_RAIN = False # rain as RW with Iso/Sct/Num/Wide instead of R with SChc/Chc/Lkly/Def
+DEFAULT_CONVECTIVE_RAIN = False # rain as RW everywhere (only used when the rain type is "Showers")
+
+# Rain type: steady (R/S with SChc/Chc/Lkly/Def), showers (RW/SW with Iso/Sct/Num/Wide), or by
+# air mass - showers where the sea is warmer than the air by at least SHOWER_SEA_AIR_F (the desk's
+# SeaMinusAir > +5 C instability rule), steady elsewhere. Needs NBM sea surface temperature.
+RAIN_STEADY = "Steady rain/snow"
+RAIN_SHOWERS = "Showers everywhere"
+RAIN_AIRMASS = "By air mass (showers where sea minus air is large)"
+DEFAULT_RAIN_TYPE = RAIN_AIRMASS
+DEFAULT_SHOWER_SEA_AIR_F = 9.0      # 5 C
+SST_ELEMENT_NAME = "SST"            # NBM Oceanic sea surface temperature (name to confirm on AWIPS)
+DEWPOINT_ELEMENT_NAME = "Dewpoint"  # NBM Oceanic 2 m dewpoint (name to confirm on AWIPS)
+
+# Snow: by 2 m temperature (T <= slider) or by wet-bulb from T and Td (Tw <= slider).
+SNOW_BY_T = "Temperature"
+SNOW_BY_TW = "Wet-bulb (needs dewpoint)"
+DEFAULT_SNOW_BY = SNOW_BY_TW
+DEFAULT_SNOW_TW_F = 34
+
+# Fold patches of one weather value smaller than this many cells into their surroundings.
+# On the lightning windows (study 2026-11-29) 25 cells cut thunder patches by about 40%
+# (Atlantic 78 -> 47 per window, Pacific 38 -> 26) with thunder catch and every coverage
+# area unchanged to within 0.02.
+DEFAULT_MIN_PATCH_CELLS = 25
 # What is done to the 6-h thunder chance before classifying.
 SPREAD_NMAX = "Neighbourhood max"   # highest chance within N cells (keeps cores, widens them a little)
 SPREAD_SMOOTH = "Smooth"            # the smoothing slider below (flattens peaks)
@@ -186,6 +215,18 @@ def combine_thunder(p3a, p3b, p6, source: str) -> Tuple[Optional[np.ndarray], st
     return np.maximum(a, b), note
 
 
+def wet_bulb_f(temp_f, dewpoint_f) -> np.ndarray:
+    """2 m wet-bulb (F) from temperature and dewpoint (F): Stull (2011), RH from Magnus.
+    Good to about 1 F for ordinary sea-level air."""
+    t = (np.asarray(temp_f, dtype=float) - 32.0) / 1.8
+    td = np.minimum((np.asarray(dewpoint_f, dtype=float) - 32.0) / 1.8, t)
+    es = lambda x: np.exp(17.625 * x / (243.04 + x))
+    rh = np.clip(100.0 * es(td) / es(t), 1.0, 100.0)
+    tw = (t * np.arctan(0.151977 * np.sqrt(rh + 8.313659)) + np.arctan(t + rh) - np.arctan(rh - 1.676331)
+          + 0.00391838 * rh ** 1.5 * np.arctan(0.023101 * rh) - 4.686035)
+    return tw * 1.8 + 32.0
+
+
 def spread_thunder(tstm, how: str, n_cells: int = DEFAULT_NEIGHBOURHOOD_CELLS, smooth=None) -> np.ndarray:
     """Neighbourhood max over n_cells x n_cells, the caller's smoothing, or nothing."""
     tstm = np.asarray(tstm, dtype=float)
@@ -208,6 +249,8 @@ def classify_period(
     thunder_plus: bool = DEFAULT_THUNDER_PLUS,
     convective_rain: bool = DEFAULT_CONVECTIVE_RAIN,
     snow_temp_f: float = DEFAULT_SNOW_TEMP_F,
+    snow_mask: Optional[np.ndarray] = None,
+    shower_mask: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, List[str]]:
     """
     One period's Wx as (codes, keys): codes[i, j] indexes keys; keys[0] is no
@@ -228,7 +271,15 @@ def classify_period(
 
     pop = np.asarray(pop, dtype=float)
     qpf_in = np.asarray(qpf_in, dtype=float)
-    is_snow = (np.asarray(temp_f, dtype=float) <= snow_temp_f) if temp_f is not None else np.zeros(shape, bool)
+    if snow_mask is not None:
+        is_snow = np.asarray(snow_mask, dtype=bool)
+    elif temp_f is not None:
+        is_snow = np.asarray(temp_f, dtype=float) <= snow_temp_f
+    else:
+        is_snow = np.zeros(shape, bool)
+    if shower_mask is None:
+        shower_mask = np.full(shape, bool(convective_rain))
+    shower_mask = np.asarray(shower_mask, dtype=bool)
 
     i_light = qpf_in < cfg["qpf_moderate"]
     i_mod = (qpf_in >= cfg["qpf_moderate"]) & (qpf_in < cfg["qpf_heavy"])
@@ -279,15 +330,15 @@ def classify_period(
                 m = p_mask & i_mask
                 if not np.any(m):
                     continue
-                if convective_rain:
-                    cov, rain, snow = _RW_COVERAGE[p_cov], "RW", "SW"
-                else:
-                    cov, rain, snow = p_cov, "R", "S"
-                r_mask, s_mask = m & ~is_snow, m & is_snow
-                if np.any(r_mask):
-                    codes[r_mask] = code_for(f"{cov}:{rain}:{i_int}:<NoVis>:")
-                if np.any(s_mask):
-                    codes[s_mask] = code_for(f"{cov}:{snow}:{i_int}:<NoVis>:")
+                for kind_mask, cov, rain, snow in (
+                    (m & shower_mask, _RW_COVERAGE[p_cov], "RW", "SW"),
+                    (m & ~shower_mask, p_cov, "R", "S"),
+                ):
+                    r_mask, s_mask = kind_mask & ~is_snow, kind_mask & is_snow
+                    if np.any(r_mask):
+                        codes[r_mask] = code_for(f"{cov}:{rain}:{i_int}:<NoVis>:")
+                    if np.any(s_mask):
+                        codes[s_mask] = code_for(f"{cov}:{snow}:{i_int}:<NoVis>:")
 
     return codes, keys
 
@@ -295,6 +346,46 @@ def classify_period(
 def has_fog_key(key: str) -> bool:
     """True when any part of a Wx key is plain fog (type F; not ZF, IF or BF)."""
     return any(len(sub.split(":")) > 1 and sub.split(":")[1] == "F" for sub in key.split("^"))
+
+
+def despeck_codes(codes: np.ndarray, min_cells: int, active: Optional[np.ndarray] = None,
+                  passes: int = 2) -> np.ndarray:
+    """
+    Fold every patch of one weather value smaller than `min_cells` (8-connected) into the
+    value that surrounds it most (the 1-cell ring, inside `active`). Points outside
+    `active` and codes < 0 are left alone. Works on any integer code grid.
+    """
+    out = np.array(codes, copy=True)
+    if min_cells <= 1:
+        return out
+    if active is None:
+        active = np.ones(out.shape, dtype=bool)
+    active = active & (out >= 0)
+    eight = np.ones((3, 3), dtype=bool)
+    for _ in range(passes):
+        changed = False
+        for code in np.unique(out[active]):
+            lab, n = ndimage.label((out == code) & active, structure=eight)
+            if n == 0:
+                continue
+            sizes = np.bincount(lab.ravel())
+            boxes = ndimage.find_objects(lab)
+            for idx in np.nonzero(sizes[1:] < min_cells)[0] + 1:
+                sl = boxes[idx - 1]
+                # grow the bounding box by one cell for the ring
+                sl = tuple(slice(max(s.start - 1, 0), s.stop + 1) for s in sl)
+                blob = lab[sl] == idx
+                ring = ndimage.binary_dilation(blob, structure=eight) & ~blob & active[sl]
+                if not ring.any():
+                    continue
+                vals, counts = np.unique(out[sl][ring], return_counts=True)
+                new = vals[np.argmax(counts)]
+                if new != code:
+                    out[sl][blob] = new
+                    changed = True
+        if not changed:
+            break
+    return out
 
 
 def add_fog(codes: np.ndarray, keys: List[str], has_fog: np.ndarray) -> Tuple[np.ndarray, List[str]]:
@@ -496,14 +587,30 @@ class MarineWeatherGUI:
             default=int(defaults["pop_definite"]), resolution=5, var_type=int,
         )
         self.pop_definite_slider.pack(fill=tk.X, pady=(5, 0))
-        self.convective_rain_var = tk.BooleanVar(value=DEFAULT_CONVECTIVE_RAIN)
-        tk.Checkbutton(pop_frame, text="Write rain as showers (RW with Iso/Sct/Num/Wide instead of R with SChc/Chc/Lkly/Def)",
-                       variable=self.convective_rain_var, wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 0))
+        tk.Label(pop_frame, text="Rain type (showers = RW/SW with Iso/Sct/Num/Wide; steady = R/S with SChc/Chc/Lkly/Def):",
+                 wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 0))
+        self.rain_type_var = tk.StringVar(value=DEFAULT_RAIN_TYPE)
+        for rt in (RAIN_AIRMASS, RAIN_STEADY, RAIN_SHOWERS):
+            tk.Radiobutton(pop_frame, text=rt, variable=self.rain_type_var, value=rt).pack(anchor=tk.W)
+        self.sea_air_slider = gui.ThresholdSlider(
+            pop_frame, label="Showers where sea minus air ≥ (F)", min_value=3, max_value=15,
+            default=int(DEFAULT_SHOWER_SEA_AIR_F), resolution=1, var_type=int,
+        )
+        self.sea_air_slider.pack(fill=tk.X, pady=(5, 0))
+        tk.Label(pop_frame, text="Snow decided by:").pack(anchor=tk.W, pady=(6, 0))
+        self.snow_by_var = tk.StringVar(value=DEFAULT_SNOW_BY)
+        for sb in (SNOW_BY_TW, SNOW_BY_T):
+            tk.Radiobutton(pop_frame, text=sb, variable=self.snow_by_var, value=sb).pack(anchor=tk.W)
         self.snow_temp_slider = gui.ThresholdSlider(
             pop_frame, label="Snow where temperature ≤ (F)", min_value=30, max_value=38,
             default=DEFAULT_SNOW_TEMP_F, resolution=1, var_type=int,
         )
         self.snow_temp_slider.pack(fill=tk.X, pady=(5, 0))
+        self.snow_tw_slider = gui.ThresholdSlider(
+            pop_frame, label="Snow where wet-bulb ≤ (F)", min_value=30, max_value=38,
+            default=DEFAULT_SNOW_TW_F, resolution=1, var_type=int,
+        )
+        self.snow_tw_slider.pack(fill=tk.X, pady=(5, 0))
 
         # QPF intensity
         qpf_frame = tk.LabelFrame(main, text="Intensity - QPF (in / 6-hr)", padx=15, pady=10)
@@ -539,6 +646,14 @@ class MarineWeatherGUI:
             font=("Arial", 9), fg="gray", wraplength=540, justify=tk.LEFT,
         ).pack(anchor=tk.W, pady=(4, 0))
 
+        speck_frame = tk.LabelFrame(main, text="Clean-up", padx=15, pady=10)
+        speck_frame.pack(fill=tk.X, pady=(0, 10))
+        self.min_patch_slider = gui.ThresholdSlider(
+            speck_frame, label="Fold patches smaller than (grid cells, 0 = off)", min_value=0, max_value=100,
+            default=DEFAULT_MIN_PATCH_CELLS, resolution=1, var_type=int,
+        )
+        self.min_patch_slider.pack(fill=tk.X)
+
         smoothing_frame = tk.LabelFrame(main, text="Smoothing Context", padx=15, pady=10)
         smoothing_frame.pack(fill=tk.X, pady=(0, 15))
         self.smoothing_slider = gui.SmoothingSlider(smoothing_frame, min_value=0, max_value=15,
@@ -568,8 +683,12 @@ class MarineWeatherGUI:
             "neighbourhood_cells": int(self.neighbourhood_slider.get_value()),
             "t_with_rw": bool(self.t_with_rw_var.get()),
             "thunder_plus": bool(self.thunder_plus_var.get()),
-            "convective_rain": bool(self.convective_rain_var.get()),
+            "rain_type": self.rain_type_var.get(),
+            "shower_sea_air_f": float(self.sea_air_slider.get_value()),
+            "snow_by": self.snow_by_var.get(),
             "snow_temp_f": float(self.snow_temp_slider.get_value()),
+            "snow_tw_f": float(self.snow_tw_slider.get_value()),
+            "min_patch_cells": int(self.min_patch_slider.get_value()),
             "pop_slight_chance": float(self.pop_slight_chance_slider.get_value()),
             "pop_chance": float(self.pop_chance_slider.get_value()),
             "pop_likely": float(self.pop_likely_slider.get_value()),
@@ -748,6 +867,41 @@ class Procedure(_BASE):
         except Exception:
             return tuple(self.empty().shape)
 
+    def _rain_masks(self, tr6, i, temp_f, rain_type, sea_air_f, snow_by, snow_tw_f, warned):
+        """(shower_mask, snow_mask) for one period. Falls back, with one warning per run, when
+        SST or dewpoint is missing: showers -> steady rain, wet-bulb -> temperature."""
+        shower = None
+        if rain_type == RAIN_SHOWERS:
+            shower = True
+        elif rain_type == RAIN_AIRMASS:
+            sst = self._fetch(SST_ELEMENT_NAME, tr6) if temp_f is not None else None
+            if sst is None:
+                if "sst" not in warned:
+                    warned.add("sst")
+                    self._log_warning(f"Rain type by air mass needs {SST_ELEMENT_NAME} and Temperature from "
+                                      f"{MODEL_NAME}; not found, so rain is written as steady (R). "
+                                      f"(Check the SST element name in model_aliases.)")
+            else:
+                sst = np.asarray(sst, dtype=float)
+                if np.nanmedian(sst) > 200:  # Kelvin
+                    sst = (sst - 273.15) * 1.8 + 32.0
+                shower = (sst - np.asarray(temp_f, dtype=float)) >= sea_air_f
+                self._log_diag(f"Period {i + 1}: showers on {100 * float(np.mean(shower)):.0f}% of the grid "
+                               f"(sea minus air >= {sea_air_f} F)")
+        if shower is None:
+            shower = False  # steady rain (classify_period broadcasts a plain True/False)
+        snow = None
+        if snow_by == SNOW_BY_TW and temp_f is not None:
+            td = self._fetch(DEWPOINT_ELEMENT_NAME, tr6)
+            if td is None:
+                if "td" not in warned:
+                    warned.add("td")
+                    self._log_warning(f"Wet-bulb snow needs {DEWPOINT_ELEMENT_NAME} from {MODEL_NAME}; not found, "
+                                      f"so snow is decided by temperature.")
+            else:
+                snow = wet_bulb_f(temp_f, td) <= snow_tw_f
+        return shower, snow
+
     def execute(self, editArea, timeRange, varDict=None):
         """Main execution loop over the 6-h periods in the GFE selection."""
         self.output_log = []
@@ -777,9 +931,16 @@ class Procedure(_BASE):
             opts = {
                 "t_with_rw": bool(varDict.get("t_with_rw", DEFAULT_T_WITH_RW)),
                 "thunder_plus": bool(varDict.get("thunder_plus", DEFAULT_THUNDER_PLUS)),
-                "convective_rain": bool(varDict.get("convective_rain", DEFAULT_CONVECTIVE_RAIN)),
                 "snow_temp_f": float(varDict.get("snow_temp_f", DEFAULT_SNOW_TEMP_F)),
             }
+            rain_type = varDict.get("rain_type")
+            if rain_type is None:  # older callers: the convective_rain switch
+                rain_type = RAIN_SHOWERS if varDict.get("convective_rain") else DEFAULT_RAIN_TYPE
+            shower_sea_air_f = float(varDict.get("shower_sea_air_f", DEFAULT_SHOWER_SEA_AIR_F))
+            snow_by = varDict.get("snow_by", DEFAULT_SNOW_BY)
+            snow_tw_f = float(varDict.get("snow_tw_f", DEFAULT_SNOW_TW_F))
+            min_patch = int(varDict.get("min_patch_cells", DEFAULT_MIN_PATCH_CELLS))
+            warned = set()
 
             cfg = _get_nbm_default_cfg()
             if "tstm_source" in varDict and not any(k in varDict for k in _TSTM_TIERS):
@@ -789,7 +950,9 @@ class Procedure(_BASE):
                     cfg[key] = varDict[key]
             cfg = _validate_cfg(cfg, self._log_warning)
             self._log_diag(f"Resolved thresholds: {cfg}")
-            self._log_diag(f"Options: thunder source={tstm_source}, spread={thunder_spread} ({n_cells} cells), {opts}")
+            self._log_diag(f"Options: thunder source={tstm_source}, spread={thunder_spread} ({n_cells} cells), {opts}, "
+                           f"rain={rain_type} (sea-air {shower_sea_air_f} F), snow by {snow_by} "
+                           f"(Tw {snow_tw_f} F), fold patches < {min_patch} cells")
 
             periods = self._periods(timeRange)
             if not periods:
@@ -872,7 +1035,12 @@ class Procedure(_BASE):
 
                     shape = np.shape(pop)
                     active = edit_mask if edit_mask is not None else np.ones(shape, dtype=bool)
-                    codes, local_keys = classify_period(pop, tstm, qpf_in, temp_f, period_cfg, active=active, **opts)
+                    shower_mask, snow_mask = self._rain_masks(tr6, i, temp_f, rain_type, shower_sea_air_f,
+                                                              snow_by, snow_tw_f, warned)
+                    codes, local_keys = classify_period(pop, tstm, qpf_in, temp_f, period_cfg, active=active,
+                                                        shower_mask=shower_mask, snow_mask=snow_mask, **opts)
+                    if min_patch > 1:
+                        codes = despeck_codes(codes, min_patch, active)
 
                     # Visibility: copy both 3-h grids into Fcst Visibility; fog from the lower one.
                     vis_min = None
