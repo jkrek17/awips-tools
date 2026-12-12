@@ -1,0 +1,1749 @@
+{
+ "basin": "natl",
+ "basin_name": "North Atlantic",
+ "cycle": "2026-12-12T06:00Z",
+ "built": "2026-12-12T13:43Z",
+ "grid": {
+  "north": 67.0,
+  "south": 18.0,
+  "west": -95.0,
+  "east": 10.0,
+  "ny": 197,
+  "nx": 421,
+  "res": 0.25
+ },
+ "fields": [
+  {
+   "name": "wind",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Blended wind: support-weighted 3-model base + min(k x member spread, 5 kt)",
+   "offset": 0
+  },
+  {
+   "name": "dir",
+   "scale": 0.5,
+   "unit": "deg",
+   "desc": "Direction the wind blows from (3-model mean vector)",
+   "offset": 0
+  },
+  {
+   "name": "mean",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Base: 3 models weighted by member support",
+   "offset": 0
+  },
+  {
+   "name": "boost",
+   "scale": 20,
+   "unit": "kt",
+   "desc": "Added wind",
+   "offset": 0
+  },
+  {
+   "name": "sigma",
+   "scale": 4,
+   "unit": "kt",
+   "desc": "Member spread (std dev of all GEFS and ENS members)",
+   "offset": 0
+  },
+  {
+   "name": "gfs",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "GFS",
+   "offset": 0
+  },
+  {
+   "name": "ecmwf",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "ECMWF",
+   "offset": 0
+  },
+  {
+   "name": "aifs",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "AIFS",
+   "offset": 0
+  },
+  {
+   "name": "p34",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Chance of 34 kt or more (member share, recalibrated)",
+   "offset": 0
+  },
+  {
+   "name": "p48",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Chance of 48 kt or more (member share, recalibrated)",
+   "offset": 0
+  },
+  {
+   "name": "p64",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Chance of 64 kt or more (member share, recalibrated)",
+   "offset": 0
+  },
+  {
+   "name": "p48raw",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Members at 48 kt or more",
+   "offset": 0
+  },
+  {
+   "name": "p64raw",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Members at 64 kt or more",
+   "offset": 0
+  },
+  {
+   "name": "trend",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Change of the 3-model mean since the run 24 h earlier",
+   "offset": 64.0
+  },
+  {
+   "name": "nomem",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Deterministic blend: 3 models weighted by support among 9 lagged runs + min(0.3 x their spread, 5 kt)",
+   "offset": 0
+  },
+  {
+   "name": "nomemdiff",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Deterministic blend minus the blended wind",
+   "offset": 64.0
+  },
+  {
+   "name": "focus",
+   "scale": 1,
+   "unit": "",
+   "desc": "0 ride, 1 agree, 2 focus, 3 high impact",
+   "offset": 0
+  },
+  {
+   "name": "lone",
+   "scale": 1,
+   "unit": "",
+   "desc": "Lone model: bits 0-1 at 48 kt, bits 2-3 at 64 kt (1 GFS, 2 ECMWF, 3 AIFS)",
+   "offset": 0
+  },
+  {
+   "name": "msl",
+   "scale": 1,
+   "unit": "hPa-900",
+   "desc": "3-model mean sea-level pressure minus 900 hPa",
+   "offset": 0
+  },
+  {
+   "name": "core",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Core likelihood: chance of 48+ kt within about 50 km (ASCAT-trained)",
+   "offset": 0
+  },
+  {
+   "name": "windcore",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Core Lifted (most likely wind, storm cores kept): wind + 5 kt where core likelihood >= 35%; in the OPC boxes at least 34 kt where the gale core is 60%+",
+   "offset": 0
+  },
+  {
+   "name": "hazard",
+   "scale": 1,
+   "unit": "",
+   "desc": "Possible: bit 1 gale (30%+ of members 34+), bit 2 storm (core 30%+), bit 4 hurricane force (core 90%+ and 30%+ of members 48+)",
+   "offset": 0
+  },
+  {
+   "name": "p34raw",
+   "scale": 1,
+   "unit": "%",
+   "desc": "Members at 34 kt or more",
+   "offset": 0
+  },
+  {
+   "name": "warn",
+   "scale": 1,
+   "unit": "",
+   "desc": "Warning areas: bit 1 gale (strongest model 30+ kt, pieces under 32 cells dropped), bit 2 storm (Core Lifted 39+ kt), bit 4 hurricane force (strongest model 44+ kt and 1%+ of members 64+ within about a degree)",
+   "offset": 0
+  },
+  {
+   "name": "best",
+   "scale": 2,
+   "unit": "kt",
+   "desc": "Best Wind (the drawn wind since 6 Nov 2026): wind + 0-6 kt as the stronger of GFS/ECMWF goes 36-40 kt + 0-4 kt over 44-48 kt + an HF core 0-6 kt over 52-56 kt where 30%+ of GEFS members have 48 kt within ~100 km; open water 25+ deg from the equator; at least 34 kt where the gale core is 80%+ (since 7 Nov 2026; 60% before)",
+   "offset": 0
+  }
+ ],
+ "cap_kt": 5.0,
+ "steps": [
+  {
+   "step": 6,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 43.5,
+   "gale_cells": 1649,
+   "focus_cells": 1262,
+   "lone_cells": 3,
+   "centres": [
+    [
+     "L",
+     62.75,
+     -14.0,
+     996.6
+    ],
+    [
+     "L",
+     60.0,
+     -38.25,
+     995.1
+    ],
+    [
+     "L",
+     48.5,
+     -53.0,
+     966.4
+    ],
+    [
+     "L",
+     42.25,
+     1.75,
+     1020.5
+    ],
+    [
+     "H",
+     61.25,
+     -74.75,
+     1019.2
+    ],
+    [
+     "H",
+     41.75,
+     -5.75,
+     1029.7
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1021.9
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 723,
+   "hf_cells": 141,
+   "valid": "2026-12-12T12:00Z",
+   "k": 0.15
+  },
+  {
+   "step": 12,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 47.5,
+   "gale_cells": 1801,
+   "focus_cells": 1573,
+   "lone_cells": 35,
+   "centres": [
+    [
+     "L",
+     64.25,
+     -11.0,
+     993.5
+    ],
+    [
+     "L",
+     48.75,
+     -50.5,
+     963.6
+    ],
+    [
+     "L",
+     44.25,
+     -92.25,
+     998.8
+    ],
+    [
+     "L",
+     28.75,
+     -9.0,
+     1020.8
+    ],
+    [
+     "H",
+     43.0,
+     0.5,
+     1027.0
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.8
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 276,
+   "hf_cells": 0,
+   "valid": "2026-12-12T18:00Z",
+   "k": 0.15
+  },
+  {
+   "step": 18,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 50.5,
+   "gale_cells": 2708,
+   "focus_cells": 2036,
+   "lone_cells": 67,
+   "centres": [
+    [
+     "L",
+     66.0,
+     -12.0,
+     991.9
+    ],
+    [
+     "L",
+     60.25,
+     -1.75,
+     995.6
+    ],
+    [
+     "L",
+     56.0,
+     -94.75,
+     993.1
+    ],
+    [
+     "L",
+     49.75,
+     -47.25,
+     961.9
+    ],
+    [
+     "L",
+     48.0,
+     -89.25,
+     996.7
+    ],
+    [
+     "L",
+     44.75,
+     7.0,
+     1019.5
+    ],
+    [
+     "H",
+     44.5,
+     2.75,
+     1027.3
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1022.2
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 945,
+   "hf_cells": 54,
+   "valid": "2026-12-13T00:00Z",
+   "k": 0.15
+  },
+  {
+   "step": 24,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 53.0,
+   "gale_cells": 3275,
+   "focus_cells": 1751,
+   "lone_cells": 41,
+   "centres": [
+    [
+     "L",
+     62.75,
+     -3.0,
+     995.1
+    ],
+    [
+     "L",
+     57.0,
+     -38.5,
+     963.4
+    ],
+    [
+     "L",
+     51.0,
+     -87.75,
+     992.5
+    ],
+    [
+     "L",
+     51.0,
+     -42.5,
+     962.0
+    ],
+    [
+     "L",
+     44.5,
+     7.0,
+     1019.0
+    ],
+    [
+     "H",
+     46.25,
+     7.5,
+     1026.4
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1030.9
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1022.0
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 1186,
+   "hf_cells": 219,
+   "valid": "2026-12-13T06:00Z",
+   "k": 0.15
+  },
+  {
+   "step": 30,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 49.5,
+   "gale_cells": 4045,
+   "focus_cells": 1340,
+   "lone_cells": 85,
+   "centres": [
+    [
+     "L",
+     63.5,
+     -2.0,
+     995.0
+    ],
+    [
+     "L",
+     57.75,
+     -38.25,
+     959.9
+    ],
+    [
+     "H",
+     41.75,
+     -5.75,
+     1031.8
+    ],
+    [
+     "H",
+     18.75,
+     -70.5,
+     1022.2
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 1838,
+   "hf_cells": 86,
+   "valid": "2026-12-13T12:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 36,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 47.5,
+   "gale_cells": 5022,
+   "focus_cells": 1892,
+   "lone_cells": 90,
+   "centres": [
+    [
+     "L",
+     64.0,
+     -2.25,
+     998.1
+    ],
+    [
+     "L",
+     62.75,
+     2.25,
+     998.2
+    ],
+    [
+     "L",
+     58.25,
+     -90.0,
+     983.0
+    ],
+    [
+     "L",
+     57.75,
+     -37.75,
+     957.8
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1030.6
+    ],
+    [
+     "H",
+     18.75,
+     -70.5,
+     1020.1
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 2259,
+   "hf_cells": 2,
+   "valid": "2026-12-13T18:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 42,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 47.0,
+   "gale_cells": 4387,
+   "focus_cells": 1718,
+   "lone_cells": 115,
+   "centres": [
+    [
+     "L",
+     60.0,
+     -36.0,
+     956.7
+    ],
+    [
+     "L",
+     58.5,
+     -86.0,
+     980.4
+    ],
+    [
+     "H",
+     67.0,
+     -50.5,
+     1004.4
+    ],
+    [
+     "H",
+     46.5,
+     8.0,
+     1026.8
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1032.8
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1027.3
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1021.2
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3204,
+   "hf_cells": 5,
+   "valid": "2026-12-14T00:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 48,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 47.0,
+   "gale_cells": 3699,
+   "focus_cells": 1817,
+   "lone_cells": 23,
+   "centres": [
+    [
+     "L",
+     60.75,
+     -29.0,
+     959.9
+    ],
+    [
+     "L",
+     60.0,
+     -85.75,
+     977.8
+    ],
+    [
+     "L",
+     59.0,
+     -33.5,
+     960.2
+    ],
+    [
+     "H",
+     66.75,
+     -49.25,
+     1003.9
+    ],
+    [
+     "H",
+     61.75,
+     9.5,
+     1019.4
+    ],
+    [
+     "H",
+     46.0,
+     7.25,
+     1027.8
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1032.7
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1025.3
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1020.1
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3256,
+   "hf_cells": 130,
+   "valid": "2026-12-14T06:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 54,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 44.5,
+   "gale_cells": 2902,
+   "focus_cells": 1787,
+   "lone_cells": 1,
+   "centres": [
+    [
+     "L",
+     62.5,
+     -27.75,
+     962.6
+    ],
+    [
+     "L",
+     60.25,
+     -86.5,
+     978.6
+    ],
+    [
+     "L",
+     44.25,
+     7.25,
+     1018.1
+    ],
+    [
+     "L",
+     19.25,
+     -94.75,
+     1004.9
+    ],
+    [
+     "H",
+     66.75,
+     -49.25,
+     1004.4
+    ],
+    [
+     "H",
+     61.75,
+     9.5,
+     1020.8
+    ],
+    [
+     "H",
+     41.75,
+     -5.75,
+     1033.1
+    ],
+    [
+     "H",
+     18.75,
+     -70.5,
+     1020.7
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3331,
+   "hf_cells": 342,
+   "valid": "2026-12-14T12:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 60,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 44.0,
+   "gale_cells": 2616,
+   "focus_cells": 2175,
+   "lone_cells": 8,
+   "centres": [
+    [
+     "L",
+     62.5,
+     -25.5,
+     964.0
+    ],
+    [
+     "L",
+     62.5,
+     -25.25,
+     964.0
+    ],
+    [
+     "L",
+     60.0,
+     -86.25,
+     981.2
+    ],
+    [
+     "L",
+     44.0,
+     7.5,
+     1020.5
+    ],
+    [
+     "L",
+     36.25,
+     -86.0,
+     1000.4
+    ],
+    [
+     "H",
+     67.0,
+     -47.75,
+     1006.1
+    ],
+    [
+     "H",
+     45.75,
+     6.75,
+     1029.8
+    ],
+    [
+     "H",
+     43.0,
+     0.75,
+     1030.7
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1031.8
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1025.2
+    ],
+    [
+     "H",
+     18.75,
+     -70.5,
+     1018.1
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3417,
+   "hf_cells": 391,
+   "valid": "2026-12-14T18:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 66,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 47.5,
+   "gale_cells": 2447,
+   "focus_cells": 2780,
+   "lone_cells": 34,
+   "centres": [
+    [
+     "L",
+     64.25,
+     -24.75,
+     967.1
+    ],
+    [
+     "L",
+     59.25,
+     -85.25,
+     985.9
+    ],
+    [
+     "L",
+     59.25,
+     -85.0,
+     985.9
+    ],
+    [
+     "L",
+     44.5,
+     7.0,
+     1022.7
+    ],
+    [
+     "L",
+     42.75,
+     -78.5,
+     996.6
+    ],
+    [
+     "H",
+     65.75,
+     -63.5,
+     1004.2
+    ],
+    [
+     "H",
+     46.75,
+     9.5,
+     1031.3
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1033.3
+    ],
+    [
+     "H",
+     36.25,
+     5.5,
+     1030.4
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1026.4
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.6
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3567,
+   "hf_cells": 408,
+   "valid": "2026-12-15T00:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 72,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 44.0,
+   "gale_cells": 2231,
+   "focus_cells": 3307,
+   "lone_cells": 5,
+   "centres": [
+    [
+     "L",
+     67.0,
+     -17.0,
+     971.5
+    ],
+    [
+     "L",
+     64.25,
+     -63.25,
+     999.1
+    ],
+    [
+     "L",
+     64.25,
+     -25.0,
+     971.3
+    ],
+    [
+     "L",
+     59.25,
+     -82.75,
+     988.0
+    ],
+    [
+     "L",
+     45.25,
+     -75.25,
+     992.3
+    ],
+    [
+     "L",
+     44.5,
+     7.0,
+     1023.3
+    ],
+    [
+     "H",
+     46.75,
+     9.5,
+     1031.5
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1032.9
+    ],
+    [
+     "H",
+     36.0,
+     5.75,
+     1030.9
+    ],
+    [
+     "H",
+     31.5,
+     -6.5,
+     1029.4
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1025.5
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.4
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3020,
+   "hf_cells": 254,
+   "valid": "2026-12-15T06:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 78,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 43.5,
+   "gale_cells": 1450,
+   "focus_cells": 3124,
+   "lone_cells": 1,
+   "centres": [
+    [
+     "L",
+     64.75,
+     -62.5,
+     999.3
+    ],
+    [
+     "L",
+     63.75,
+     -27.25,
+     976.2
+    ],
+    [
+     "L",
+     48.0,
+     -71.25,
+     990.5
+    ],
+    [
+     "L",
+     46.0,
+     8.0,
+     1024.4
+    ],
+    [
+     "L",
+     42.5,
+     2.25,
+     1025.5
+    ],
+    [
+     "H",
+     41.75,
+     -5.75,
+     1032.8
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1020.3
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 2887,
+   "hf_cells": 17,
+   "valid": "2026-12-15T12:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 84,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 42.0,
+   "gale_cells": 1004,
+   "focus_cells": 2289,
+   "lone_cells": 0,
+   "centres": [
+    [
+     "L",
+     66.25,
+     -52.0,
+     1000.6
+    ],
+    [
+     "L",
+     63.0,
+     -28.75,
+     978.3
+    ],
+    [
+     "L",
+     52.5,
+     -65.25,
+     989.1
+    ],
+    [
+     "L",
+     46.5,
+     7.75,
+     1025.5
+    ],
+    [
+     "L",
+     42.5,
+     2.25,
+     1025.8
+    ],
+    [
+     "H",
+     64.0,
+     -46.0,
+     1008.5
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1030.6
+    ],
+    [
+     "H",
+     31.5,
+     -6.75,
+     1029.7
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1026.4
+    ],
+    [
+     "H",
+     20.0,
+     -76.5,
+     1015.0
+    ],
+    [
+     "H",
+     18.75,
+     -70.5,
+     1018.3
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 2427,
+   "hf_cells": 126,
+   "valid": "2026-12-15T18:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 90,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 38.5,
+   "gale_cells": 1066,
+   "focus_cells": 2937,
+   "lone_cells": 0,
+   "centres": [
+    [
+     "L",
+     62.75,
+     -25.75,
+     981.0
+    ],
+    [
+     "L",
+     55.5,
+     -57.25,
+     988.4
+    ],
+    [
+     "L",
+     46.5,
+     7.75,
+     1025.4
+    ],
+    [
+     "L",
+     42.5,
+     2.25,
+     1025.7
+    ],
+    [
+     "H",
+     44.75,
+     7.5,
+     1031.4
+    ],
+    [
+     "H",
+     42.5,
+     -5.5,
+     1030.8
+    ],
+    [
+     "H",
+     31.5,
+     -6.5,
+     1031.3
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1028.4
+    ],
+    [
+     "H",
+     20.0,
+     -76.5,
+     1016.0
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1020.4
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 2928,
+   "hf_cells": 272,
+   "valid": "2026-12-16T00:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 96,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 38.0,
+   "gale_cells": 1524,
+   "focus_cells": 2547,
+   "lone_cells": 0,
+   "centres": [
+    [
+     "L",
+     63.0,
+     -22.75,
+     983.2
+    ],
+    [
+     "L",
+     57.0,
+     -53.5,
+     985.5
+    ],
+    [
+     "L",
+     46.5,
+     7.75,
+     1024.8
+    ],
+    [
+     "L",
+     43.25,
+     -70.5,
+     999.8
+    ],
+    [
+     "H",
+     44.75,
+     7.5,
+     1031.1
+    ],
+    [
+     "H",
+     42.0,
+     -5.75,
+     1029.9
+    ],
+    [
+     "H",
+     28.25,
+     -16.5,
+     1028.1
+    ],
+    [
+     "H",
+     20.0,
+     -76.5,
+     1016.4
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.8
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3383,
+   "hf_cells": 397,
+   "valid": "2026-12-16T06:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 102,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 41.5,
+   "gale_cells": 1524,
+   "focus_cells": 3042,
+   "lone_cells": 0,
+   "centres": [
+    [
+     "L",
+     63.25,
+     -20.5,
+     985.1
+    ],
+    [
+     "L",
+     58.0,
+     -47.5,
+     985.1
+    ],
+    [
+     "L",
+     43.25,
+     -70.0,
+     998.7
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1021.0
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 3525,
+   "hf_cells": 226,
+   "valid": "2026-12-16T12:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 108,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 45.0,
+   "gale_cells": 1442,
+   "focus_cells": 3651,
+   "lone_cells": 13,
+   "centres": [
+    [
+     "L",
+     63.5,
+     -18.0,
+     985.5
+    ],
+    [
+     "L",
+     59.25,
+     -38.25,
+     984.7
+    ],
+    [
+     "L",
+     45.5,
+     -67.5,
+     995.0
+    ],
+    [
+     "H",
+     67.0,
+     -51.0,
+     996.8
+    ],
+    [
+     "H",
+     31.5,
+     -6.75,
+     1029.0
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1018.9
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 2825,
+   "hf_cells": 33,
+   "valid": "2026-12-16T18:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 114,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 42.5,
+   "gale_cells": 896,
+   "focus_cells": 4232,
+   "lone_cells": 20,
+   "centres": [
+    [
+     "L",
+     58.75,
+     -29.0,
+     984.4
+    ],
+    [
+     "L",
+     48.25,
+     -64.75,
+     994.0
+    ],
+    [
+     "L",
+     38.0,
+     -93.5,
+     1011.7
+    ],
+    [
+     "H",
+     67.0,
+     -51.25,
+     998.8
+    ],
+    [
+     "H",
+     44.75,
+     7.5,
+     1026.9
+    ],
+    [
+     "H",
+     35.75,
+     5.0,
+     1027.9
+    ],
+    [
+     "H",
+     32.0,
+     -5.75,
+     1029.1
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1020.7
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 1021,
+   "hf_cells": 0,
+   "valid": "2026-12-17T00:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 120,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": true,
+   "nomem_runs": 9,
+   "max_wind": 42.0,
+   "gale_cells": 717,
+   "focus_cells": 5380,
+   "lone_cells": 29,
+   "centres": [
+    [
+     "L",
+     49.25,
+     -61.75,
+     992.2
+    ],
+    [
+     "L",
+     39.25,
+     -90.25,
+     1012.6
+    ],
+    [
+     "H",
+     66.25,
+     -50.0,
+     1001.2
+    ],
+    [
+     "H",
+     32.0,
+     -6.0,
+     1027.2
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.5
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 32,
+   "hf_cells": 0,
+   "valid": "2026-12-17T06:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 126,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": false,
+   "nomem_runs": 6,
+   "max_wind": 37.5,
+   "gale_cells": 587,
+   "focus_cells": 6881,
+   "lone_cells": 2,
+   "centres": [
+    [
+     "L",
+     61.0,
+     -44.5,
+     994.0
+    ],
+    [
+     "L",
+     54.0,
+     -52.25,
+     990.9
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.9
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 0,
+   "hf_cells": 0,
+   "valid": "2026-12-17T12:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 132,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": false,
+   "nomem_runs": 6,
+   "max_wind": 37.0,
+   "gale_cells": 378,
+   "focus_cells": 7313,
+   "lone_cells": 11,
+   "centres": [
+    [
+     "L",
+     54.75,
+     -49.25,
+     986.2
+    ],
+    [
+     "L",
+     31.0,
+     -6.75,
+     1019.3
+    ],
+    [
+     "H",
+     35.0,
+     6.75,
+     1023.6
+    ],
+    [
+     "H",
+     31.75,
+     -6.25,
+     1024.4
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1017.3
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 35,
+   "hf_cells": 0,
+   "valid": "2026-12-17T18:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 138,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": false,
+   "nomem_runs": 3,
+   "max_wind": 42.0,
+   "gale_cells": 1099,
+   "focus_cells": 7599,
+   "lone_cells": 8,
+   "centres": [
+    [
+     "L",
+     62.25,
+     -19.0,
+     983.6
+    ],
+    [
+     "L",
+     62.0,
+     -11.75,
+     984.5
+    ],
+    [
+     "L",
+     59.0,
+     -38.75,
+     981.1
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1019.0
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 327,
+   "hf_cells": 0,
+   "valid": "2026-12-18T00:00Z",
+   "k": 0.25
+  },
+  {
+   "step": 144,
+   "members": 81,
+   "gefs": 31,
+   "ens": 50,
+   "aifs_ens": 51,
+   "prob_members": 132,
+   "trend": false,
+   "nomem_runs": 3,
+   "max_wind": 41.5,
+   "gale_cells": 2048,
+   "focus_cells": 8249,
+   "lone_cells": 2,
+   "centres": [
+    [
+     "L",
+     60.25,
+     -24.0,
+     978.0
+    ],
+    [
+     "L",
+     58.75,
+     -35.75,
+     974.6
+    ],
+    [
+     "L",
+     53.25,
+     -3.75,
+     988.6
+    ],
+    [
+     "H",
+     67.0,
+     -51.25,
+     1000.1
+    ],
+    [
+     "H",
+     35.75,
+     5.0,
+     1022.4
+    ],
+    [
+     "H",
+     19.0,
+     -71.0,
+     1017.5
+    ]
+   ],
+   "core_model": true,
+   "storm_cells": 352,
+   "hf_cells": 0,
+   "valid": "2026-12-18T06:00Z",
+   "k": 0.25
+  }
+ ]
+}
