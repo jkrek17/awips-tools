@@ -633,13 +633,15 @@ def write_product(fields, grid, sea, rules=Rules(), hours=None):
                                if per.get(k, {}).get(pv, {}).get("low") else 1e9)
                 hand = []
                 if not mains and pv is not None:
-                    hand = [k_ for _, k_ in sorted(
-                        ((ov, k_) for k_, e_ in per.items()
-                         if isinstance(k_, int) and k_ not in taken and (p_ := e_.get(pv)) and p_["low"] and p_["tiers"]
-                         and (ov := int((p_["region"] & s["region"]).sum()))
-                         and (ov >= 0.25 * min(int(p_["region"].sum()), int(s["region"].sum()))
-                              or grid_dist(p_["low"][0], p_["low"][1], s["low"][0], s["low"][1]) <= rules.complex_nm)),
-                        reverse=True)]
+                    cands = []
+                    for k_, e_ in per.items():
+                        p_ = e_.get(pv)
+                        if isinstance(k_, int) and k_ not in taken and p_ and p_["low"] and p_["tiers"]:
+                            ov = int((p_["region"] & s["region"]).sum())
+                            if ov and (ov >= 0.25 * min(int(p_["region"].sum()), int(s["region"].sum()))
+                                       or grid_dist(p_["low"][0], p_["low"][1], s["low"][0], s["low"][1]) <= rules.complex_nm):
+                                cands.append((ov, k_))
+                    hand = [k_ for _, k_ in sorted(cands, reverse=True)]
                 key = next((k for k in mains + hand + tids if k not in taken), None)
                 if key is None: key, spare = spare, spare + 1
                 own = [m for m in s["lows"] if main_of_tid.get(m[4]) == key and m[2] == s["low"][2]]
