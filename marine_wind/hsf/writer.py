@@ -300,7 +300,7 @@ def describe_parts(region, sea, grid, lows, rules, max_parts=2, room=None):
         if len(parts) >= 2 and len({p["text"] for p in parts}) == len(parts):
             cand = _join_parts(parts, region, sea, aw, rules.extra_weight)
             if cand["score"] > best["score"] + 0.05: best = cand
-    if best is one and one["extra"] > 0.30 and region.sum() >= 2 * rules.min_cells:
+    if best is one and (one["extra"] > 0.25 or one["catch"] < 0.85) and region.sum() >= 2 * rules.min_cells:
         ys, xs = np.nonzero(region)
         seen = set()
         for axis, coord, vals in (("lat", grid.LAT, grid.lats[ys]), ("lon", grid.LON, grid.lons[xs])):
