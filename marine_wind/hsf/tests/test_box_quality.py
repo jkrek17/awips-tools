@@ -91,5 +91,34 @@ for h in range(0, 49, 6):
 warn6, _, _ = write_product(fields, grid, sea_all, R)
 check("hand-off motion capped (no 85-90 kt jump)", "90 KT" not in warn6 and "85 KT" not in warn6, warn6)
 
+# 7. Weak inland low (1000 mb, ~250 nm inland) is ignored; coastal storm stays with oceanic low
+sea7 = LON <= 220.0   # coast at 140W (220E), land east of 140W
+fields7 = {}
+for h in range(0, 49, 6):
+    msl = np.full(LAT.shape, 1014.0)
+    msl -= bowl(45.0, 212.0, 44.0, size=4.0)   # 970 mb oceanic storm at 45N148W
+    msl -= bowl(45.0, 226.0, 14.0, size=2.5)   # 1000 mb inland trough at 45N134W (~250 nm inland)
+    w = np.full(LAT.shape, 10.0)
+    w[(LAT >= 42.0) & (LAT <= 47.0) & (LON >= 216.0) & (LON <= 220.0)] = 50.0  # coastal storm
+    fields7[h] = dict(wind=w, msl=msl, hs=np.where(sea7, 5.0, np.nan))
+warn7, _, _ = write_product(fields7, grid, sea7, R)
+check("weak inland trough ignored; coastal storm stays under deep oceanic low",
+      "134W" not in warn7 and "45N148W" in warn7, warn7)
+
+# 8. Small irregular patch stays 1 simple box (no fussy 2-box split on small areas)
+small_l = (((LAT >= 55.0) & (LAT <= 57.0) & (LON >= 200.0) & (LON <= 202.0)) |
+           ((LAT >= 55.0) & (LAT <= 56.0) & (LON >= 200.0) & (LON <= 204.0)))
+p8 = describe_parts(small_l, sea_all, grid, [], R)
+check("small L-patch stays a single simple box", "...AND " not in p8["text"], p8["text"])
+
+# 9. Deep oceanic low keeps an intact connected gale patch instead of a weak fringe low slicing it
+wind9 = np.full(LAT.shape, 10.0)
+wind9[(LAT >= 44.0) & (LAT <= 47.0) & (LON >= 202.0) & (LON <= 208.0)] = 38.0
+lows9 = [(48.0, 200.0, 965, None, 1), (45.0, 211.0, 1004, None, 2)]
+sys9 = areas_for_time(wind9, np.full(LAT.shape, 5.0), sea_all, grid, lows9, R)
+owners9 = [s["low"][4] for s in sys9 if s["low"]]
+check("compact gale stays intact under deep low, not sliced by weak 1004 mb fringe low",
+      owners9 == [1], owners9)
+
 print("\n%d failed" % len(FAIL) if FAIL else "\nall passed")
 sys.exit(1 if FAIL else 0)
