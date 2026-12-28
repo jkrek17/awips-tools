@@ -26,8 +26,10 @@ class Rules:
     draw_offset: dict = field(default_factory=lambda: {34: 4.0, 48: 9.0, 64: 4.0})
     core_min_cells: int = 1
     extra_weight: float = 0.6
-    box_margin: float = 0.08
-    split_margin: float = 0.08
+    box_margin: float = 0.10
+    split_margin: float = 0.14
+    split_min_cells: int = 160
+    syn_min_cells: int = 60
     attach_nm: float = 900.0
     name_nm: float = 450.0
     hi_from: str = "max"
@@ -40,6 +42,8 @@ class Rules:
     own_in_nm: float = 450.0
     own_out_nm: float = 650.0
     land_low_nm: float = 600.0
+    land_low_max_mb: float = 980.0
+    depth_nm_per_mb: float = 6.0
     seas_peak_ratio: float = 2.0
     absorb_share: float = 0.25
     absorb_cells: int = 200
@@ -291,7 +295,7 @@ def _join_parts(parts, region, sea, aw, w):
 def describe_parts(region, sea, grid, lows, rules, max_parts=2, room=None):
     one = describe(region, sea, grid, lows, rules, room)
     if max_parts < 2: return one
-    aw, best, min_part = grid.area_w, one, max(rules.min_cells, 0.15 * region.sum())
+    aw, best, min_part = grid.area_w, one, max(rules.min_cells, 0.20 * region.sum())
     lab, n = ndimage.label(region, structure=_CONN8)
     if n >= 2:
         sizes = ndimage.sum(region, lab, range(1, n + 1))
@@ -299,8 +303,8 @@ def describe_parts(region, sea, grid, lows, rules, max_parts=2, room=None):
                  for i in np.argsort(sizes)[::-1][:max_parts] if sizes[i] >= min_part]
         if len(parts) >= 2 and len({p["text"] for p in parts}) == len(parts):
             cand = _join_parts(parts, region, sea, aw, rules.extra_weight)
-            if cand["score"] > best["score"] + 0.05: best = cand
-    if best is one and (one["extra"] > 0.25 or one["catch"] < 0.85) and region.sum() >= 2 * rules.min_cells:
+            if cand["score"] > best["score"] + 0.08: best = cand
+    if best is one and (one["extra"] > 0.25 or one["catch"] < 0.85) and region.sum() >= rules.split_min_cells:
         ys, xs = np.nonzero(region)
         seen = set()
         for axis, coord, vals in (("lat", grid.LAT, grid.lats[ys]), ("lon", grid.LON, grid.lons[xs])):
@@ -465,7 +469,19 @@ def areas_for_time(wind, hs, sea, grid, lows, rules=Rules()):
     for reg in outer: allw |= reg
     if lows:
         D = np.stack(dists)
-        near_i, near_d = D.argmin(0), D.min(0)
+        # deeper lows exert wider pull so a weak fringe trough does not slice a deep cyclone's winds
+        bonus = np.array([min(max(1012.0 - l[2], 0.0) * rules.depth_nm_per_mb, 240.0) for l in lows])[:, None, None]
+        E = D - bonus
+        near_i, near_d = E.argmin(0), D.min(0)
+        # keep compact connected gale patches intact under one low rather than slicing on a Voronoi line
+        gale_m = allw & (wind >= rules.levels[0] - _draw_offset(rules, rules.levels[0]))
+        glab, gn = ndimage.label(gale_m, structure=_CONN8)
+        for j in range(1, gn + 1):
+            p = glab == j
+            if p.sum() < 400:
+                best_i = int(np.argmin([float(E[i][p].mean()) for i in range(len(lows))]))
+                if float(D[best_i][p].min()) <= (rules.own_out_nm if outside(lows[best_i]) else rules.own_in_nm):
+                    near_i[p] = best_i
         for r_ in {root(i) for i in range(len(lows))}:
             idx = [i for i in range(len(lows)) if root(i) == r_]
             reg = allw & np.isin(near_i, idx) & (near_d <= rules.attach_nm)
@@ -503,6 +519,8 @@ def areas_for_time(wind, hs, sea, grid, lows, rules=Rules()):
         low = members[0] if members else None
         room = ocean if (low and outside(low)) else sea
         top = max([0] + [lv for lv in rules.levels if clean(reg & (wind >= lv), sea, rules, rules.core_min_cells).any()])
+        if low is None and top < 34 and reg.sum() < rules.syn_min_cells:
+            continue
         levels = [lv for lv in sorted(rules.levels, reverse=True) if lv <= top]
         levels = levels if (top >= 34 and rules.warn_tiers_only) else (levels[:2] if top >= 48 else levels[:1]) + [rules.outer_kt]
         tiers, done, upper = [], np.zeros_like(reg), None
@@ -604,12 +622,14 @@ def motion(track_now, track_next, hours=6):
 def write_product(fields, grid, sea, rules=Rules(), hours=None):
     hours = sorted(fields) if hours is None else sorted(hours)
     nxt_h, prv_h = dict(zip(hours[:-1], hours[1:])), dict(zip(hours[1:], hours[:-1]))
+    coast = ndimage.binary_dilation(sea, iterations=max(1, int(round(1.0 / grid.dlat))))
     near = ndimage.binary_dilation(sea, iterations=max(1, int(round(rules.area_buffer_deg / grid.dlat))))
     ocean = ocean_mask(fields[hours[0]]["hs"]) | sea
     side = area_side(sea, ocean, grid, land_nm=rules.area_buffer_deg * 60.0)
     lows = {h: [l for l in find_lows(fields[h]["msl"], sea, grid)
-                if (lambda y, x: near[y, x] or ocean[y, x])(*grid.cell(l[3], l[4]))
-                or (sea.any() and float(grid.dist_bearing(l[3], l[4])[0][sea].min()) <= rules.land_low_nm)]
+                if (lambda y, x: ocean[y, x] or coast[y, x] or (near[y, x] and l[2] <= 995))(*grid.cell(l[3], l[4]))
+                or (l[2] <= rules.land_low_max_mb and sea.any()
+                    and float(grid.dist_bearing(l[3], l[4])[0][sea].min()) <= rules.land_low_nm)]
             for h in hours if h in fields}
     tracks, born = link_tracks(lows), {}
     for h in sorted(tracks):
@@ -633,10 +653,13 @@ def write_product(fields, grid, sea, rules=Rules(), hours=None):
                                if per.get(k, {}).get(pv, {}).get("low") else 1e9)
                 hand = []
                 if not mains and pv is not None:
+                    max_jump = min(rules.complex_nm, rules.max_handoff_kt * max(h - pv, 1))
                     cands = []
                     for k_, e_ in per.items():
                         p_ = e_.get(pv)
                         if isinstance(k_, int) and k_ not in taken and p_ and p_["low"] and p_["tiers"]:
+                            if grid_dist(p_["low"][0], p_["low"][1], s["low"][0], s["low"][1]) > max_jump:
+                                continue
                             ov = int((p_["region"] & s["region"]).sum())
                             if ov and (ov >= 0.25 * min(int(p_["region"].sum()), int(s["region"].sum()))
                                        or grid_dist(p_["low"][0], p_["low"][1], s["low"][0], s["low"][1]) <= rules.complex_nm):
